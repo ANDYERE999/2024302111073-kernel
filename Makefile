@@ -1,7 +1,8 @@
-# lab2 Makefile (基于课程基线与 gifts/Makefile.upgrade 合并)
+# lab3 Makefile（在 lab2 基线上升级：SV39 页表、位图物理页分配器、sbrk）
 CC   = riscv64-unknown-elf-gcc
 LD   = riscv64-unknown-elf-ld
 OBJCOPY ?= riscv64-unknown-elf-objcopy
+NM   ?= riscv64-unknown-elf-nm
 CFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie
 QEMU = qemu-system-riscv64
@@ -10,7 +11,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc \
          -fno-stack-protector -fno-pie -I.
 
-UPROGS = sh hi spin badecall bufstorm
+UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest
 
 OBJS = \
   kernel/entry.o \
@@ -36,7 +37,7 @@ OBJS = \
 kernel/kernel: $(OBJS) kernel/kernel.ld
 	$(LD) -T kernel/kernel.ld -o $@ $(OBJS)
 
-%.o: %.c kernel/riscv.h kernel/course_sid.h
+%.o: %.c kernel/riscv.h kernel/course_sid.h kernel/defs.h kernel/proc.h kernel/vm.h kernel/ulayout.h
 	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
 %.o: %.S
@@ -46,32 +47,51 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 user/usys.S: user/usys.pl
 	perl user/usys.pl > user/usys.S
 
-# 用户程序 → 链接(基址 0)→ 平铺二进制
-user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/usys.S
+# 用户公共对象只构建一次，避免多程序并行构建时互相覆盖（-j 竞态）。
+user-flat:
 	mkdir -p user-flat
-	$(CC) $(UFLAGS) -Iuser -c user/ulib.c   -o user-flat/ulib.o
-	$(CC) $(UFLAGS) -Iuser -c user/printf.c -o user-flat/printf.o
-	$(CC) $(UFLAGS) -Iuser -c user/usys.S   -o user-flat/usys.o
-	$(CC) $(UFLAGS) -Iuser -c $<            -o user-flat/$*.o
-	@if [ -f user/common.c ]; then \
+
+user-flat/ulib.o: user/ulib.c user/user.h kernel/types.h kernel/riscv.h kernel/vm.h | user-flat
+	$(CC) $(UFLAGS) -Iuser -c user/ulib.c -o $@
+
+user-flat/printf.o: user/printf.c user/user.h kernel/types.h | user-flat
+	$(CC) $(UFLAGS) -Iuser -c user/printf.c -o $@
+
+user-flat/usys.o: user/usys.S user/user.h kernel/types.h | user-flat
+	$(CC) $(UFLAGS) -Iuser -c user/usys.S -o $@
+
+# 用户程序 → 链接(基址 0)→ 平铺二进制
+# lab3 使用派生链接脚本 user_paged.ld：在 .data 前插入 4KB 对齐，
+# 使“只读代码段”与“可写数据段”落在不同物理页，页粒度权限才能隔离。
+user-flat/%.bin: user/%.c user/user.h user/user_paged.ld \
+                 user-flat/ulib.o user-flat/printf.o user-flat/usys.o | user-flat
+	$(CC) $(UFLAGS) -Iuser -c $< -o user-flat/$*.o
+	@EXTRA_OBJS=; \
+	if [ -f user/common.c ]; then \
 	  $(CC) $(UFLAGS) -Iuser -c user/common.c -o user-flat/common.o; \
-	else EXTRA_OBJS=; fi; \
-	$(LD) -T user/user.ld -o user-flat/$*.elf \
+	  EXTRA_OBJS=user-flat/common.o; \
+	fi; \
+	$(LD) -T user/user_paged.ld -o user-flat/$*.elf \
 	    user-flat/$*.o $$EXTRA_OBJS user-flat/ulib.o user-flat/printf.o user-flat/usys.o
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
 
-# 内嵌程序表(ABI,勿改):
-#   _uprog_table: 每项 = .quad start; .quad end; .asciz "name";
-#   以 .quad 0; .quad 0 结尾。内核侧按表遍历。
+# 内嵌程序表（lab3 扩展 ABI）：
+#   每项 = .quad start; .quad bin_end; .quad data_start; .quad mem_end;
+#          .asciz "name"; .balign 8
+#   以四个 .quad 0 结尾。start/bin_end 给出平铺二进制范围；
+#   data_start 用于区分 r-xu 代码页与 rw-u 数据页；
+#   mem_end 是链接脚本 end 符号，覆盖 .bss（objcopy 不输出 NOBITS 的尾部）。
 kernel/userimg.S: Makefile $(addprefix user-flat/,$(UPROGS:=.bin))
 	printf '.section .rodata\n .global _uprog_table\n_uprog_table:\n' > $@.tmp
 	for p in $(UPROGS); do \
-	  printf ' .quad _uprog_%s_start\n .quad _uprog_%s_end\n .asciz "%s"\n .balign 8\n' \
-	    $$p $$p $$p >> $@.tmp; \
+	  dstart=`$(NM) user-flat/$$p.elf | awk '$$3=="_data_start"{print $$1}'`; \
+	  mend=`$(NM) user-flat/$$p.elf | awk '$$3=="end"{print $$1}'`; \
+	  printf ' .quad _uprog_%s_start\n .quad _uprog_%s_end\n .quad 0x%s\n .quad 0x%s\n .asciz "%s"\n .balign 8\n' \
+	    $$p $$p "$$dstart" "$$mend" $$p >> $@.tmp; \
 	  printf ' .global _uprog_%s_start\n_uprog_%s_start:\n .incbin "user-flat/%s.bin"\n .global _uprog_%s_end\n_uprog_%s_end:\n .balign 8\n' \
 	    $$p $$p $$p $$p $$p >> $@.tmp; \
 	done
-	printf ' .quad 0\n .quad 0\n' >> $@.tmp
+	printf ' .quad 0\n .quad 0\n .quad 0\n .quad 0\n' >> $@.tmp
 	mv $@.tmp $@
 
 clean-extra:

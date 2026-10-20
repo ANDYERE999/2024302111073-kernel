@@ -1,0 +1,8 @@
+# lab3: 现场重放页表 dump（SYS_dumps，用户程序 dump）
+SEND dump
+WAIT 1000
+EXPECTMAX 60 dump: replay begin
+EXPECTMAX 60 DUMP-PAGETABLE begin
+EXPECTMAX 60 LEAF va=0x0 pa=0x[0-9a-f]+ perm=r-xu
+EXPECTMAX 60 DUMP-PAGETABLE end
+EXPECTMAX 60 dump: replay end

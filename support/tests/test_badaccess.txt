@@ -1,0 +1,6 @@
+# lab3 官方测试 badaccess：写代码页 / 越过 sbrk 顶访问都必须被安全终止
+SEND badaccess
+WAIT 1000
+EXPECTMAX 60 TEST-3a PASS: wild write killed
+EXPECTMAX 60 TEST-3b PASS: beyond-sbrk access killed
+EXPECT sh> 

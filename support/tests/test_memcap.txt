@@ -1,0 +1,5 @@
+# lab3 官方测试 memcap：sbrk 达到配额上限时返回 -1、已分配内存仍可用、内核存活
+# 该测试需要分配/释放数万物理页，QEMU 下耗时数十秒，超时放宽到 300 秒。
+SEND memcap
+EXPECTMAX 300 TEST-4 PASS: OOM returned error after
+EXPECTMAX 60 sh> 

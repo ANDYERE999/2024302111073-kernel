@@ -114,6 +114,20 @@ usertrap(void)
     syscall();
   } else if ((which_dev = devintr()) != 0) {
     // ok
+  } else if (r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
+    /*
+     * 用户态页错误：
+     *   12 = instruction page fault（取指）
+     *   13 = load page fault（读）
+     *   15 = store/AMO page fault（写）
+     * 常见来源：写代码页（无 W）、访问 guard 页、越过 sbrk 堆顶、
+     * 访问未映射/无 PTE_U 的地址。这里只杀死当前用户进程，内核继续运行。
+     */
+    const char *kind = (r_scause() == 12) ? "instruction" :
+                       (r_scause() == 13) ? "load" : "store";
+    printf("usertrap: pid=%d %s page fault scause=0x%lx va=0x%lx sepc=0x%lx, kill process\n",
+           p->pid, kind, r_scause(), r_stval(), r_sepc());
+    setkilled(p);
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

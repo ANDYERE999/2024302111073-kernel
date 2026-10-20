@@ -1,0 +1,7 @@
+# lab3 自测：跨页 copyin、fork 物理隔离、guard page 终止
+SEND memtest
+WAIT 1500
+EXPECTMAX 60 TEST-CROSS PASS: cross-page write copied 32 bytes
+EXPECTMAX 60 TEST-FORK PASS: parent memory isolated from child
+EXPECTMAX 60 TEST-GUARD PASS: guard access killed
+EXPECT sh> 

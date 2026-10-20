@@ -112,6 +112,22 @@ printf(char *fmt, ...)
     case 'x':
       printint(va_arg(ap, uint), 16, 0);
       break;
+    case 'l':
+      // 64 位整数：%lx / %lu / %ld（lab3 的页表 dump 需要打印 64 位地址）。
+      i++;
+      c = fmt[i] & 0xff;
+      if (c == 'x')
+        printint(va_arg(ap, uint64), 16, 0);
+      else if (c == 'u')
+        printint(va_arg(ap, uint64), 10, 0);
+      else if (c == 'd')
+        printint(va_arg(ap, long), 10, 1);
+      else {
+        consputc('%');
+        consputc('l');
+        consputc(c);
+      }
+      break;
     case 'p':
       printptr(va_arg(ap, uint64));
       break;

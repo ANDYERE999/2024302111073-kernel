@@ -1,0 +1,10 @@
+# lab3: 首次用户进程页表 dump 与访问权限检查（启动时自动输出）
+EXPECT DUMP-PAGETABLE begin
+EXPECT L2 va=0x0 pa=0x[0-9a-f]+ perm=----
+EXPECT L1 va=0x0 pa=0x[0-9a-f]+ perm=----
+EXPECT LEAF va=0x0 pa=0x[0-9a-f]+ perm=r-xu
+EXPECT LEAF va=0x1000 pa=0x[0-9a-f]+ perm=rw-u
+EXPECT LEAF va=0x4000 pa=0x[0-9a-f]+ perm=rw-u
+EXPECT LEAF va=0x3fffffe000 pa=0x[0-9a-f]+ perm=rw--
+EXPECT LEAF va=0x3ffffff000 pa=0x[0-9a-f]+ perm=r-x-
+EXPECT DUMP-PAGETABLE end

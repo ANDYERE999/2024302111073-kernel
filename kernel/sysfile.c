@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "ulayout.h"
 
 /*
  * ============================================================================
@@ -19,30 +20,14 @@
  * ============================================================================
  */
 
-// 外部函数声明: 在内核内嵌的用户程序表中查找指定名称的程序二进制
-// 入参: name - 程序名称 (如 "sh", "echo")
-// 出参: pstart - 程序二进制在内核内存中的起始物理/虚拟地址
-//       pend   - 程序二进制在内核内存中的结束地址
-// 返回: 0 表示找到, -1 表示未找到
-extern int uprog_find(const char *name, uint64 *pstart, uint64 *pend);
-
 /*
  * sys_exec - 执行新程序系统调用 (exec)
  *
- * 功能描述:
- *   用指定的可执行程序替换当前进程的内存映像（代码、数据、堆栈等），
- *   并从新程序的起始位置（虚拟地址 0）开始执行。该调用成功时不返回，
- *   只有失败时才会返回 -1。
+ * lab3 的关键要求：先构建“全新地址空间”，全部映射成功后，才释放旧地址空间；
+ * 任何一步失败都必须保留旧页表，让进程可以继续运行并返回 -1。
  *
- * 在本实验架构中的简化实现流程:
- *   1. 获取用户态传入的程序路径参数 path 和参数数组指针 uargv。
- *   2. 清理 path 末尾的换行符/空白符（针对 shell gets 的输入特性）。
- *   3. 调用 uprog_find() 在内核嵌入的二进制表中找到对应程序。
- *   4. 计算所需虚拟内存大小 = 代码与数据大小 (按页向上对齐) + 1 页用户栈。
- *   5. 为当前进程创建全新的页表，并分配物理内存映射到虚拟地址 [0, newsz)。
- *   6. 使用 copyout() 将内核中的二进制内容拷贝到新页表的用户虚拟地址 0 处。
- *   7. 切换进程页表为新页表，重置 trapframe 中的指令计数器 (epc=0) 和栈指针 (sp=newsz)。
- *   8. 释放旧页表及其物理内存，并更新进程名称。
+ * 新地址空间布局见 kernel/ulayout.h：
+ *   代码段 r-xu | 数据段 rw-u | guard 空洞 | 用户栈 rw-u | 堆（初始为空）
  */
 uint64
 sys_exec(void)
@@ -50,71 +35,78 @@ sys_exec(void)
   char path[128];
   uint64 uargv;
 
-  // 1. 获取系统调用的第 0 个参数 (目标程序路径字符串)
+  // 1. 获取程序名；参数数组 argv 留待 lab5 实现完整 exec 时解析。
   if (argstr(0, path, sizeof(path)) < 0)
     return -1;
-  // 获取第 1 个参数 (参数列表指针 argv, 当前实验简化暂不解析参数传递)
   argaddr(1, &uargv);
+  (void)uargv;
 
-  // 2. 去除尾部换行符、回车符和空格
-  // 原因: 用户在 shell 终端通过 gets 输入命令时，末尾通常带有 '\n' 或多余空格，
-  // 需要裁剪干净才能与程序表中的程序名 (如 "sh") 精确匹配。
+  // 2. 去掉 shell 输入可能带上的换行/回车/空格。
   int len = strlen(path);
-  while (len > 0 && (path[len - 1] == '\n' || path[len - 1] == '\r' || path[len - 1] == ' ')) {
+  while (len > 0 && (path[len - 1] == '\n' || path[len - 1] == '\r' ||
+                     path[len - 1] == ' ')) {
     path[len - 1] = '\0';
     len--;
   }
 
-  // 3. 在内核内嵌的二进制镜像中检索用户程序
-  uint64 start = 0, end = 0;
-  if (uprog_find(path, &start, &end) < 0) {
-    // 找不到该程序，执行失败
+  // 3. 在内嵌程序表中查找：二进制范围、代码/数据边界、含 bss 的内存范围。
+  uint64 start = 0, bin_end = 0, data_start = 0, mem_end = 0;
+  if (uprog_find(path, &start, &bin_end, &data_start, &mem_end) < 0)
     return -1;
-  }
 
-  // 4. 计算新程序所需的内存大小
-  // sz: 程序本身的代码和数据段大小 (字节数)
-  uint64 sz = end - start;
-  // newsz: 程序占用的页面向上对齐后，额外再加上 1 个页面作为用户态运行栈 (User Stack)
-  uint64 newsz = PGROUNDUP(sz) + PGSIZE; // 程序代码/数据 + 用户栈页
+  if (bin_end <= start)
+    return -1;
+
+  uint64 filesz = bin_end - start; // 平铺二进制字节数
+  uint64 memsz = mem_end;          // end 是用户虚拟地址（镜像从 0 开始）
+  if (memsz < filesz)
+    return -1;
+
+  uint64 image_end = PGROUNDUP(memsz);
+  uint64 heapbase = USER_HEAP_BASE(image_end);
+
+  // 用户地址空间不能撞上 TRAPFRAME/TRAMPOLINE 高地址区。
+  if (heapbase >= TRAPFRAME)
+    return -1;
 
   struct proc *p = myproc();
 
-  // 5. 为新程序创建全新的空页表 (初始化映射 trampoline 和 trapframe 等关键内核结构)
+  // 4. 创建全新页表（其中已映射 trampoline 与当前进程的 trapframe）。
   pagetable_t pagetable = proc_pagetable(p);
   if (pagetable == 0)
     return -1;
 
-  // 6. 分配物理内存并建立虚拟地址映射:
-  // 范围: 虚拟地址 0 到 newsz
-  // 权限: 可写 (PTE_W) | 可执行 (PTE_X) | 用户权限 (PTE_U) | 可读 (PTE_R)
-  if (uvmalloc(pagetable, 0, newsz, PTE_W | PTE_X) == 0) {
+  // 5. 装载代码段与数据段；失败则只释放新页表，旧地址空间原封不动。
+  if (uvmload(pagetable, start, filesz, memsz, data_start) < 0) {
     proc_freepagetable(pagetable, 0);
     return -1;
   }
 
-  // 7. 将内核中保存的扁平二进制代码拷贝到用户新页表的虚拟地址 0 处
-  copyout(pagetable, 0, (char *)start, sz);
+  // 6. 映射 guard 页之后的用户栈。
+  if (uvmallocat(pagetable, USER_STACK_BASE(image_end),
+                 USER_STACK_PAGES, PTE_R | PTE_W) < 0) {
+    // uvmload 已经映射了 [0, image_end)，必须一并释放。
+    proc_freepagetable(pagetable, image_end);
+    return -1;
+  }
 
-  // 8. 切换进程的页表和大小:
-  // 先备份旧页表指针与大小，然后将进程指向新页表
+  // 7. 全部映射成功，提交新地址空间。
   pagetable_t oldpagetable = p->pagetable;
   uint64 oldsz = p->sz;
+
   p->pagetable = pagetable;
-  p->sz = newsz;
+  p->sz = heapbase;
+  p->heapbase = heapbase;
 
-  // 9. 重置中断返回现场 (Trapframe):
-  // epc (Exception Program Counter): 用户态程序入口地址设置为 0 (二进制从 0 开始执行)
-  // sp (Stack Pointer): 用户栈指针设置在最高地址 newsz 处 (RISC-V 栈从高地址向低地址增长)
+  // 8. 重置用户现场：入口 0，栈顶 heapbase（16 字节对齐）。
   p->trapframe->epc = 0;
-  p->trapframe->sp = newsz;
+  p->trapframe->sp = heapbase;
 
-  // 10. 释放原先旧进程占用的旧页表及其所有物理内存页面
+  // 9. 旧地址空间现在才可以安全释放。
   proc_freepagetable(oldpagetable, oldsz);
 
-  // 11. 记录进程名称 (便于调试与 ps 打印)
   safestrcpy(p->name, path, sizeof(p->name));
-  return 0; // 成功返回 0 (返回给 trapframe 恢复后的用户态)
+  return 0;
 }
 
 /*

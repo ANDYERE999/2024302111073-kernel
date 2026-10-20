@@ -102,6 +102,7 @@ extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
+extern uint64 sys_dumps(void);
 
 // An array mapping syscall numbers to handler functions.
 static uint64 (*syscalls[])(void) = {
@@ -127,6 +128,7 @@ static uint64 (*syscalls[])(void) = {
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
 [SYS_sync]    sys_sync,
+[SYS_dumps]   sys_dumps,
 };
 
 void

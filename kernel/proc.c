@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "ulayout.h"
 
 struct cpu cpus[NCPU];
 
@@ -27,22 +28,46 @@ struct spinlock wait_lock;
 
 void freeproc(struct proc *p);
 
+/*
+ * 在内嵌程序表中查找程序。
+ *
+ * lab3 扩展后的表项 ABI（由 Makefile 的 kernel/userimg.S 生成）：
+ *   .quad start       内核镜像中平铺二进制的起始地址（装载到用户 VA 0）
+ *   .quad bin_end     内核镜像中平铺二进制的结束地址
+ *   .quad data_start  用户 VA：代码/只读段与数据段的页对齐边界
+ *   .quad mem_end     用户 VA：程序虚拟内存结束地址（含 .bss）
+ *   .asciz "name"
+ *   .balign 8
+ * 下一项从“本程序二进制结束地址”按 8 字节对齐开始。
+ */
 int
-uprog_find(const char *name, uint64 *pstart, uint64 *pend)
+uprog_find(const char *name, uint64 *pstart, uint64 *pbinend,
+           uint64 *pdatastart, uint64 *pmemend)
 {
   char *p = (char *)_uprog_table;
+
   while (1) {
     uint64 start = *(uint64 *)p;
-    uint64 end = *(uint64 *)(p + 8);
-    if (start == 0 && end == 0)
+    uint64 bin_end = *(uint64 *)(p + 8);
+    uint64 data_start = *(uint64 *)(p + 16);
+    uint64 mem_end = *(uint64 *)(p + 24);
+
+    // 哨兵项：四个字段全 0。
+    if (start == 0 && bin_end == 0 && data_start == 0 && mem_end == 0)
       break;
-    char *pname = p + 16;
+
+    char *pname = p + 32;
     if (strcmp(name, pname) == 0) {
       *pstart = start;
-      *pend = end;
+      *pbinend = bin_end;
+      *pdatastart = data_start;
+      *pmemend = mem_end;
       return 0;
     }
-    p = (char *)(((uint64)end + 7) & ~7ULL);
+
+    // 关键：下一项在“本程序二进制结束”之后，而不是名字之后。
+    // Makefile 在 _uprog_*_end 之后有 .balign 8，因此按 bin_end 向上对齐。
+    p = (char *)(((uint64)bin_end + 7) & ~7ULL);
   }
   return -1;
 }
@@ -145,6 +170,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->sz = 0;
+  p->heapbase = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -183,6 +210,7 @@ freeproc(struct proc *p)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
   p->sz = 0;
+  p->heapbase = 0;
   p->pid = 0;
   p->parent = 0;
   p->name[0] = 0;
@@ -234,7 +262,47 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmfree(pagetable, sz);
 }
 
-// Set up first user process (loads sh from _uprog_table).
+/*
+ * 现场重放页表 dump。
+ *   pid <= 0：打印当前进程（通常是从 sh fork 出来的 dump 程序本身）；
+ *   pid >  0：在进程表中查找该 pid 并打印目标进程页表。
+ * 不硬编码“全局唯一进程”，因此 lab4 调度器改造后仍可复用。
+ */
+int
+dump_proc(int pid)
+{
+  struct proc *p;
+
+  if (pid <= 0) {
+    p = myproc();
+    if (p == 0 || p->pagetable == 0)
+      return -1;
+    dump_pagetable(p->pagetable);
+    return 0;
+  }
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->pid == pid && p->state != UNUSED) {
+      dump_pagetable(p->pagetable);
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+/*
+ * Set up first user process (loads sh from _uprog_table).
+ *
+ * 装载流程与 lab3 用户布局：
+ *   1. 解析 sh 的二进制范围、代码/数据边界、含 bss 的内存范围；
+ *   2. 在用户页表中映射代码段（r-xu）与数据段（rw-u）；
+ *   3. 在数据段后留 LAB3_GUARD_PAGES 页不映射的 guard 空洞；
+ *   4. 映射 USERSTACK 页用户栈；
+ *   5. p->sz = heapbase = 栈顶，sbrk 从这里向上扩展。
+ */
 void
 userinit(void)
 {
@@ -243,49 +311,79 @@ userinit(void)
   p = allocproc();
   initproc = p;
 
-  uint64 start = 0, end = 0;
-  if (uprog_find("sh", &start, &end) < 0)
+  uint64 start = 0, bin_end = 0, data_start = 0, mem_end = 0;
+  if (uprog_find("sh", &start, &bin_end, &data_start, &mem_end) < 0)
     panic("userinit: sh not found in _uprog_table");
 
-  uint64 sz = end - start;
-  uint64 newsz = PGROUNDUP(sz) + PGSIZE; // prog + user stack
+  uint64 filesz = bin_end - start; // 两个都是内核镜像内地址
+  uint64 memsz = mem_end;          // end 是用户虚拟地址，镜像起点为 0
+  if (filesz == 0 || memsz < filesz)
+    panic("userinit: bad sh image");
 
-  if (uvmalloc(p->pagetable, 0, newsz, PTE_W | PTE_X) == 0)
-    panic("userinit: uvmalloc failed");
+  uint64 image_end = PGROUNDUP(memsz);
+  uint64 heapbase = USER_HEAP_BASE(image_end);
+  if (heapbase >= TRAPFRAME)
+    panic("userinit: image too large");
 
-  // copy flat binary into user space at address 0
-  copyout(p->pagetable, 0, (char *)start, sz);
+  // 代码段 + 数据段 + bss。
+  if (uvmload(p->pagetable, start, filesz, memsz, data_start) < 0)
+    panic("userinit: uvmload failed");
 
-  p->sz = newsz;
+  // guard 页之后的用户栈（可读写、用户态可访问）。
+  if (uvmallocat(p->pagetable, USER_STACK_BASE(image_end),
+                 USER_STACK_PAGES, PTE_R | PTE_W) < 0)
+    panic("userinit: user stack failed");
+
+  p->sz = heapbase;
+  p->heapbase = heapbase;
 
   // prepare user register state
   p->trapframe->epc = 0;       // user main starts at virtual address 0
-  p->trapframe->sp = newsz;   // user stack at top
+  p->trapframe->sp = heapbase; // 用户栈顶（栈向下增长）
 
   safestrcpy(p->name, "sh", sizeof(p->name));
 
   p->state = RUNNABLE;
 
+  /*
+   * dump_pagetable 观测规范：首个用户进程页表装配完成、返回用户态之前
+   * 自动输出一次，便于和 lab0 地址空间快照图逐项对照。
+   */
+  dump_pagetable(p->pagetable);
+
   release(&p->lock);
 }
 
-// Grow or shrink user memory by n bytes.
-// Return 0 on success, -1 on failure.
+/*
+ * Grow or shrink user memory by n bytes.
+ * 只允许在 [heapbase, ...) 的堆区操作：
+ *   n > 0：uvmalloc 逐页分配并映射，失败自动回滚本次新增部分；
+ *   n < 0：uvmdealloc 解除堆顶页映射，不能缩到 heapbase 以下；
+ *   n = 0：由 sys_sbrk 直接返回当前堆顶。
+ * 返回值：0 成功，-1 失败。
+ */
 int
 growproc(int n)
 {
-  uint64 sz;
   struct proc *p = myproc();
+  uint64 oldsz = p->sz;
 
-  sz = p->sz;
   if (n > 0) {
-    if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
+    uint64 newsz = oldsz + (uint64)n;
+    // 防止 64 位地址回绕；同时不能越过 trapframe 所在的高地址区。
+    if (newsz < oldsz || newsz >= TRAPFRAME)
       return -1;
-    }
+    newsz = uvmalloc(p->pagetable, oldsz, newsz, 0);
+    if (newsz == 0)
+      return -1;
+    p->sz = newsz;
   } else if (n < 0) {
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    uint64 dec = (uint64)(-(long)n);
+    // 不允许把堆缩到 heapbase 以下（否则会误拆用户栈/guard/代码）。
+    if (dec > p->sz - p->heapbase)
+      return -1;
+    p->sz = uvmdealloc(p->pagetable, p->sz, p->sz - dec);
   }
-  p->sz = sz;
   return 0;
 }
 
@@ -310,6 +408,7 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->heapbase = p->heapbase;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);

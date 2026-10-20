@@ -102,6 +102,20 @@ def main():
                 time.sleep(0.1)
             print(f"EXPECT {arg!r}: {'PASS' if hit else 'FAIL'}")
             failures += 0 if hit else 1
+        elif op == "EXPECTMAX":
+            # EXPECTMAX <秒数> <正则>：用于 memcap 这类需要数十秒的长测试。
+            timeout_s, pattern = arg.split(None, 1)
+            t0 = time.time()
+            hit = False
+            while time.time() - t0 < float(timeout_s):
+                drain()
+                if re.search(pattern, buf, re.M):
+                    hit = True
+                    break
+                time.sleep(0.1)
+            print(f"EXPECTMAX {pattern!r} ({timeout_s}s): "
+                  f"{'PASS' if hit else 'FAIL'}")
+            failures += 0 if hit else 1
         drain()
 
     time.sleep(1)

@@ -102,7 +102,7 @@ print_banner(void)
 #elif LAB1_BANNER_PROTOCOL == 2
   // 协议 2: 正文输出后, 最末段附带 ASCII 十进制数字校验和 [chk=xxxx], 其后不再有正文
   int chk = calc_ascii_checksum(body);
-  printf("%s[chk=%d]", body, chk);
+  printf("%s[chk=%d]\n", body, chk);
 
 #endif
 }
