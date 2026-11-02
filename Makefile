@@ -12,6 +12,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -fno-stack-protector -fno-pie -I.
 
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest
+UPROGS += bench lottery_test stride_test
 
 OBJS = \
   kernel/entry.o \

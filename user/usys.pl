@@ -43,4 +43,6 @@ entry("sbrk");
 entry("pause");
 entry("uptime");
 entry("sync");
-entry("dumps");
+entry("schedstat");
+entry("time_rdtime");
+entry("setickets");
