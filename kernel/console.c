@@ -238,6 +238,10 @@ consoleintr(int c)
   acquire(&cons.lock);
 
   switch (c) {
+  case 0x10: // Ctrl-P: 打印进程表状态快照（供调试观测）
+    procdump();
+    break;
+
   case 0x7f: // Backspace (ASCII 127, DEL 键)
   case '\b': // Backspace (ASCII 8, 退格键)
     // 只有在当前编辑行内还有未提交字符时，才允许回退删除
@@ -393,8 +397,10 @@ consolewrite(int user_src, uint64 src, int n)
     // 从源缓冲区安全拷贝 1 字节到内核栈变量 c
     if (either_copyin(&c, user_src, src + i, 1) == -1)
       break;
-    // 通过串口硬件同步输出字符
+    // 通过串口硬件同步输出字符（加锁保证多核并发写串口安全）
+    acquire(&cons.lock);
     uartputc_sync(c);
+    release(&cons.lock);
   }
 
   return i;

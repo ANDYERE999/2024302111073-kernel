@@ -172,6 +172,9 @@ found:
   p->state = USED;
   p->sz = 0;
   p->heapbase = 0;
+  p->cpu_ticks = 0;
+  p->last_slice_ticks = 0;
+  p->tickets = LAB4_DEFAULT_TICKETS;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -217,6 +220,9 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->cpu_ticks = 0;
+  p->last_slice_ticks = 0;
+  p->tickets = 0;
   p->state = UNUSED;
 }
 
@@ -514,10 +520,31 @@ wait(uint64 addr)
   }
 }
 
+/*
+ * 彩票调度伪随机数发生器（64 位 Knuth MMIX 线性同余发生器 LCG）
+ * 首次调用时以硬件计时器 r_time() 作为种子初始化，之后执行 x = x * a + c，
+ * 取高 32 位作为均匀分布随机数，避免低位短周期相关性。
+ */
+static uint64 lottery_seed = 0;
+
+static uint32
+lottery_rand(void)
+{
+  uint64 s = __atomic_load_n(&lottery_seed, __ATOMIC_RELAXED);
+  if (s == 0) {
+    s = r_time() ^ 0x9e3779b97f4a7c15ULL ^ ((uint64)cpuid() << 32);
+    if (s == 0)
+      s = 1;
+  }
+  s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+  __atomic_store_n(&lottery_seed, s, __ATOMIC_RELAXED);
+  return (uint32)(s >> 32);
+}
+
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
 // Scheduler never returns.  It loops, doing:
-//  - choose a process to run.
+//  - choose a process to run (LAB4_POLICY_ID = 3: Lottery Scheduling).
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
@@ -526,25 +553,67 @@ scheduler(void)
 {
   struct proc *p;
   struct cpu *c = mycpu();
+  int rr_idx = cpuid();
 
   c->proc = 0;
   for (;;) {
     // Avoid deadlock by ensuring that devices can interrupt.
     intr_on();
 
-    for (p = proc; p < &proc[NPROC]; p++) {
+    int total_tickets = 0;
+    int runnable_count = 0;
+    int rr_base = (rr_idx + 1) % NPROC;
+
+    // 第一趟扫描：统计当前所有 RUNNABLE 就绪进程及其总票数
+    for (int i = 0; i < NPROC; i++) {
+      p = &proc[(rr_base + i) % NPROC];
       acquire(&p->lock);
       if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
+        int t = p->tickets;
+        if (t < 1)
+          t = 1;
+        total_tickets += t;
+        runnable_count++;
+      }
+      release(&p->lock);
+    }
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
+    // 若整轮扫描无任何就绪进程，执行 wfi 暂停 CPU 等待下一次外部/时钟中断唤醒
+    if (runnable_count == 0 || total_tickets <= 0) {
+      asm volatile("wfi");
+      continue;
+    }
+
+    // 抽取中奖票号 win ∈ [0, total_tickets - 1]
+    uint32 win = lottery_rand() % (uint32)total_tickets;
+    int acc = 0;
+
+    // 第二趟扫描：从轮转游标 rr_base 出发累加票数，定位中奖进程并切入运行
+    for (int i = 0; i < NPROC; i++) {
+      int idx = (rr_base + i) % NPROC;
+      p = &proc[idx];
+      acquire(&p->lock);
+      if (p->state == RUNNABLE) {
+        int t = p->tickets;
+        if (t < 1)
+          t = 1;
+        acc += t;
+        if ((uint32)acc > win) {
+          // Switch to chosen process.  It is the process's job
+          // to release its lock and then reacquire it
+          // before jumping back to us.
+          p->state = RUNNING;
+          p->last_slice_ticks = 0;
+          c->proc = p;
+          rr_idx = idx;
+          swtch(&c->context, &p->context);
+
+          // Process is done running for now.
+          // It should have changed its p->state before coming back.
+          c->proc = 0;
+          release(&p->lock);
+          break;
+        }
       }
       release(&p->lock);
     }
@@ -723,5 +792,35 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
   } else {
     memmove(dst, (char *)src, len);
     return 0;
+  }
+}
+
+// Print a process listing to console.  For debugging.
+// Runs when user types ^P on console.
+// No lock to avoid wedging a stuck machine further.
+void
+procdump(void)
+{
+  static char *states[] = {
+  [UNUSED]    "unused",
+  [USED]      "used",
+  [SLEEPING]  "sleep ",
+  [RUNNABLE]  "runble",
+  [RUNNING]   "run   ",
+  [ZOMBIE]    "zombie"
+  };
+  struct proc *p;
+  char *state;
+
+  printf("\n");
+  for (p = proc; p < &proc[NPROC]; p++) {
+    if (p->state == UNUSED)
+      continue;
+    if (p->state >= 0 && p->state < NELEM(states) && states[p->state])
+      state = states[p->state];
+    else
+      state = "???";
+    printf("%d %s %s tickets=%d cpu_ticks=%d last_slice=%d\n",
+           p->pid, state, p->name, p->tickets, p->cpu_ticks, p->last_slice_ticks);
   }
 }

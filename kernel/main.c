@@ -129,39 +129,54 @@ test_printf_boundaries(void)
 }
 
 /*
+ * 多核启动同步屏障：主核完成全局初始化后置为 1，放行副核进入每核初始化与调度器
+ */
+volatile static int started = 0;
+
+/*
  * main(): Supervisor 模式下的内核主入口
  */
 void
 main(void)
 {
-  // 1. 初始化控制台与底层 UART 16550 驱动
-  consoleinit();
-  printfinit();
+  if (cpuid() == 0) {
+    // 1. 初始化控制台与底层 UART 16550 驱动
+    consoleinit();
+    printfinit();
 
-  // 2. 打印个性化 Banner 与自检序列 (严格匹配 expect_banner.txt)
-  print_banner();
+    // 2. 打印个性化 Banner 与自检序列 (严格匹配 expect_banner.txt)
+    print_banner();
 
 #ifdef RUN_TESTS
-  // 若定义了 RUN_TESTS 宏, 则执行 printf 边界测试
-  test_printf_boundaries();
+    // 若定义了 RUN_TESTS 宏, 则执行 printf 边界测试
+    test_printf_boundaries();
 #endif
 
-  // 3. 内存管理与虚拟地址分页初始化
-  kinit();         // 物理页面分配器
-  kvminit();       // 内核页表创建
-  kvminithart();   // 开启 Sv39 硬件地址翻译
+    // 3. 内存管理与虚拟地址分页初始化
+    kinit();         // 物理页面分配器
+    kvminit();       // 内核页表创建
+    kvminithart();   // 开启 Sv39 硬件地址翻译
 
-  // 4. 进程与中断机制初始化
-  procinit();      // 进程表与内核栈映射
-  trapinit();      // 陷阱锁初始化
-  trapinithart();  // 安装内核陷阱向量 kernelvec
-  plicinit();      // PLIC 中断控制器硬件配置
-  plicinithart();  // 开启当前 CPU 核心的 PLIC 外部中断响应
+    // 4. 进程与中断机制初始化
+    procinit();      // 进程表与内核栈映射
+    trapinit();      // 陷阱锁初始化
+    trapinithart();  // 安装内核陷阱向量 kernelvec
+    plicinit();      // PLIC 中断控制器硬件配置
+    plicinithart();  // 开启当前 CPU 核心的 PLIC 外部中断响应
 
-  // 5. 加载并装配第一个用户态进程 Shell (sh)
-  userinit();
+    // 5. 加载并装配第一个用户态进程 Shell (sh)
+    userinit();
 
-  __sync_synchronize();
+    __sync_synchronize();
+    started = 1;
+  } else {
+    while (started == 0)
+      ;
+    __sync_synchronize();
+    kvminithart();   // 开启本核 Sv39 硬件地址翻译
+    trapinithart();  // 安装本核内核陷阱向量 kernelvec
+    plicinithart();  // 开启本核 PLIC 外部中断响应
+  }
 
   // 6. 正式进入进程调度循环，切入用户态
   scheduler();

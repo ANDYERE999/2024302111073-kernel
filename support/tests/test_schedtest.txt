@@ -1,0 +1,7 @@
+# lab4 阶段四自测套件 schedtest：API 边界检查 + 默认票数(8:8) 1:1 比例 + setickets 动态改票翻转
+SEND schedtest
+EXPECTMAX 60 TEST-API PASS: syscall boundary and zombie checks ok
+EXPECTMAX 60 TEST-DEFAULT PASS: default tickets \(8:8\) 1:1 share verified
+EXPECTMAX 90 TEST-DYNAMIC PASS: setickets dynamic ratio flip verified
+EXPECTMAX 30 PASS: schedtest
+EXPECT sh> 

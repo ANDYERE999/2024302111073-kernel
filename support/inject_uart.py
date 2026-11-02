@@ -34,7 +34,13 @@ def main():
     ap.add_argument("--tree", required=True)
     ap.add_argument("--script", required=True)
     ap.add_argument("--log", default="inject_uart.log")
+    ap.add_argument("--smp", default="1")
     args = ap.parse_args()
+
+    qemu_args = list(QEMU_ARGS)
+    for idx, tok in enumerate(qemu_args):
+        if tok == "-smp" and idx + 1 < len(qemu_args):
+            qemu_args[idx + 1] = str(args.smp)
 
     with open(args.script) as f:
         cmds = [l.strip() for l in f if l.strip() and not l.startswith("#")]
@@ -44,7 +50,7 @@ def main():
         with open(fs_path, "wb") as f:
             f.truncate(1024 * 1024)
 
-    proc = subprocess.Popen([QEMU] + QEMU_ARGS, cwd=args.tree,
+    proc = subprocess.Popen([QEMU] + qemu_args, cwd=args.tree,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, bufsize=0)
     sel = selectors.DefaultSelector()

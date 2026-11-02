@@ -1,0 +1,6 @@
+# lab4 阶段三官方基准测试 bench：100 轮 fork/exit/wait 往返 + 8 并发子进程混合负载回收
+SEND bench
+EXPECTMAX 60 RESULT avg_fork_wait = [0-9]+
+EXPECTMAX 60 RESULT concurrent_children = 8
+EXPECTMAX 60 PASS: bench
+EXPECT sh> 

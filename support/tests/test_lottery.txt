@@ -1,0 +1,5 @@
+# lab4 阶段四官方策略测试 lottery_test（适用 LAB4_POLICY_ID = 3）
+SEND lottery_test
+EXPECTMAX 90 RESULT lottery_ratio = [0-9]+:[0-9]+
+EXPECTMAX 30 PASS: lottery
+EXPECT sh> 

@@ -3,6 +3,10 @@
 
 #include "param.h"
 #include "spinlock.h"
+#include "course_sid.h"
+
+// Lab 4 彩票调度静态默认票数：7 + 学号 % 13（本学号 2024302111073 -> 8）
+#define LAB4_DEFAULT_TICKETS (7 + (int)(COURSE_SID % 13))
 
 // Saved registers for kernel context switches.
 struct context {
@@ -88,6 +92,9 @@ struct proc {
   int killed;                  // If non-zero, have been killed
   int xstate;                  // Exit status to be returned to parent's wait
   int pid;                     // Process ID
+  int cpu_ticks;               // 累计获得的 CPU tick 数（从用户态进入的时钟中断计数）
+  int last_slice_ticks;        // 最近一次连续运行的时间片长度（tick），被调度器分发时清零
+  int tickets;                 // 票数（彩票/步长策略使用，默认 LAB4_DEFAULT_TICKETS）
 
   // wait_lock must be held when using this:
   struct proc *parent;         // Parent process
@@ -101,5 +108,7 @@ struct proc {
   struct context context;      // swtch() here to run process
   char name[16];               // Process name (debugging)
 };
+
+extern struct proc proc[NPROC];
 
 #endif

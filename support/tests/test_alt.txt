@@ -1,0 +1,5 @@
+# lab4 阶段二验证：alt 两个计算密集型子进程在时钟中断抢占下交错输出 A 与 B
+SEND alt
+EXPECTMAX 60 A+B+A+|B+A+B+
+EXPECTMAX 60 alt done
+EXPECT sh> 

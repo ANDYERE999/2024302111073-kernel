@@ -137,9 +137,16 @@ usertrap(void)
   if (killed(p))
     exit(-1);
 
-  // give up the CPU if this is a timer interrupt and tick interval is reached.
-  if (which_dev == 2 && (ticks % LAB2_TICK) == 0) //LAB2_TICK=3
+  // give up the CPU if this is a timer interrupt.
+  // 按 support/schedstat.patch 规范：只统计从用户态进入的时钟中断，
+  // 在决定让出前对当前进程累加 cpu_ticks 与 last_slice_ticks。
+  if (which_dev == 2) {
+    acquire(&p->lock);
+    p->cpu_ticks++;
+    p->last_slice_ticks++;
+    release(&p->lock);
     yield();
+  }
 
   usertrapret();
   return 0;
@@ -166,7 +173,7 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2 && myproc() != 0 && myproc()->state == RUNNING && (ticks % LAB2_TICK) == 0)
+  if (which_dev == 2 && myproc() != 0 && myproc()->state == RUNNING)
     yield();
 
   // the yield() may have caused some traps to occur,
@@ -178,10 +185,12 @@ kerneltrap()
 void
 clockintr()
 {
-  acquire(&tickslock);
-  ticks++;
-  wakeup(&ticks);
-  release(&tickslock);
+  if (cpuid() == 0) {
+    acquire(&tickslock);
+    ticks++;
+    wakeup(&ticks);
+    release(&tickslock);
+  }
 
   // ask for the next timer interrupt. 1000000 is about 0.1 sec.
   w_stimecmp(r_time() + 1000000);

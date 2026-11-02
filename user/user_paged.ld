@@ -16,7 +16,7 @@ SECTIONS
 {
   . = 0x0;
 
-  .text : { *(.text .text.*) }
+  .text : { *(.text.startup .text.startup.*) *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) *(.srodata .srodata.*) }
 
   /* 关键：数据段从全新的 4KB 页边界开始。 */

@@ -92,6 +92,8 @@ sys_pause(void)
   uint ticks0;
 
   argint(0, &n);
+  if (n < 0)
+    n = 0;
   acquire(&tickslock);
   ticks0 = ticks;
   while (ticks - ticks0 < (uint)n) {
@@ -102,6 +104,95 @@ sys_pause(void)
     sleep(&ticks, &tickslock);
   }
   release(&tickslock);
+  return 0;
+}
+
+/*
+ * SYS_schedstat (调用号 23)
+ *   int schedstat(int pid, int *cpu_ticks, int *last_slice_ticks);
+ *   pid == -1 表示查询自身；目标须为存活进程（SLEEPING/RUNNABLE/RUNNING），
+ *   不存在或已退出（ZOMBIE）返回 -1。
+ *   持 p->lock 读取计数，释放锁后经 copyout 写回用户空间。
+ */
+uint64
+sys_schedstat(void)
+{
+  int pid;
+  uint64 cpu_addr, slice_addr;
+  int cpu_ticks = 0, last_slice_ticks = 0;
+  int found = 0;
+  struct proc *cur = myproc();
+
+  argint(0, &pid);
+  argaddr(1, &cpu_addr);
+  argaddr(2, &slice_addr);
+
+  if (cpu_addr == 0 || slice_addr == 0)
+    return -1;
+
+  if (pid == -1) {
+    acquire(&cur->lock);
+    if (cur->state == SLEEPING || cur->state == RUNNABLE || cur->state == RUNNING) {
+      cpu_ticks = cur->cpu_ticks;
+      last_slice_ticks = cur->last_slice_ticks;
+      found = 1;
+    }
+    release(&cur->lock);
+  } else if (pid > 0) {
+    for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if (p->pid == pid &&
+          (p->state == SLEEPING || p->state == RUNNABLE || p->state == RUNNING)) {
+        cpu_ticks = p->cpu_ticks;
+        last_slice_ticks = p->last_slice_ticks;
+        found = 1;
+        release(&p->lock);
+        break;
+      }
+      release(&p->lock);
+    }
+  }
+
+  if (!found)
+    return -1;
+
+  if (copyout(cur->pagetable, cpu_addr, (char *)&cpu_ticks, sizeof(cpu_ticks)) < 0)
+    return -1;
+  if (copyout(cur->pagetable, slice_addr, (char *)&last_slice_ticks, sizeof(last_slice_ticks)) < 0)
+    return -1;
+
+  return 0;
+}
+
+/*
+ * SYS_time_rdtime (调用号 24)
+ *   unsigned long time_rdtime(void);
+ *   返回硬件计时器 time CSR 当前值（QEMU virt 10MHz），不是 tick。
+ */
+uint64
+sys_time_rdtime(void)
+{
+  return r_time();
+}
+
+/*
+ * SYS_setickets (调用号 25)
+ *   int setickets(int tickets);
+ *   设置当前进程票数，覆盖默认票数；tickets < 1 返回 -1，成功返回 0。
+ */
+uint64
+sys_setickets(void)
+{
+  int n;
+  struct proc *p = myproc();
+
+  argint(0, &n);
+  if (n < 1)
+    return -1;
+
+  acquire(&p->lock);
+  p->tickets = n;
+  release(&p->lock);
   return 0;
 }
 

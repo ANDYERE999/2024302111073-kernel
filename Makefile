@@ -1,4 +1,4 @@
-# lab3 Makefile（在 lab2 基线上升级：SV39 页表、位图物理页分配器、sbrk）
+# lab4 Makefile（在 lab3 基线上升级：多任务上下文切换、彩票调度策略、双核 SMP 支持）
 CC   = riscv64-unknown-elf-gcc
 LD   = riscv64-unknown-elf-ld
 OBJCOPY ?= riscv64-unknown-elf-objcopy
@@ -6,12 +6,13 @@ NM   ?= riscv64-unknown-elf-nm
 CFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie
 QEMU = qemu-system-riscv64
+CPUS ?= 1
 
 UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc \
-         -fno-stack-protector -fno-pie -I.
+         -fno-stack-protector -fno-pie -I. -DSID=2024302111073
 
-UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest
+UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest alt schedtest
 UPROGS += bench lottery_test stride_test
 
 OBJS = \
@@ -100,7 +101,7 @@ clean-extra:
 
 # 验收环境固定(排雷环节禁止改动本行以下内容)
 qemu: kernel/kernel
-	$(QEMU) -machine virt -bios none -kernel kernel/kernel -nographic
+	$(QEMU) -machine virt -bios none -kernel kernel/kernel -m 128M -smp $(CPUS) -nographic
 
 clean:
 	rm -rf kernel/*.o kernel/kernel user-flat kernel/userimg.S kernel/userimg.S.tmp user/usys.S
