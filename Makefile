@@ -1,4 +1,4 @@
-# lab4 Makefile（在 lab3 基线上升级：多任务上下文切换、彩票调度策略、双核 SMP 支持）
+# lab5 Makefile（在 lab4 基线上升级：写时复制 COW fork、物理页引用计数、exec 参数栈装配）
 CC   = riscv64-unknown-elf-gcc
 LD   = riscv64-unknown-elf-ld
 OBJCOPY ?= riscv64-unknown-elf-objcopy
@@ -14,7 +14,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
 
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest alt schedtest
 UPROGS += bench lottery_test stride_test
-UPROGS += zerocopy cowpair echo
+UPROGS += zerocopy cowpair echo cowtest
 
 OBJS = \
   kernel/entry.o \

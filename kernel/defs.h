@@ -25,6 +25,13 @@ void            panic(char*) __attribute__((noreturn));
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+void            kref_inc(uint64);
+uint16          kref_get(uint64);
+uint64          kshared_count(void);
+void            kcow_copy_inc(void);
+uint64          kcow_copy_count(void);
+uint64          kfree_count(void);
+void            kref_selftest(void);
 
 // string.c
 int             memcmp(const void*, const void*, uint);
@@ -117,6 +124,8 @@ uint64          walkaddr(pagetable_t, uint64, int);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
+int             cow_alloc(pagetable_t, uint64);
+int             uvm_scan_refcnt(pagetable_t, uint64);
 void            dump_pagetable(pagetable_t);
 
 // number of elements in fixed-size array

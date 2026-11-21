@@ -109,6 +109,7 @@ extern uint64 sys_sync(void);
 extern uint64 sys_schedstat(void);
 extern uint64 sys_time_rdtime(void);
 extern uint64 sys_setickets(void);
+extern uint64 sys_pmc(void);
 extern uint64 sys_dumps(void);
 
 // An array mapping syscall numbers to handler functions.
@@ -138,6 +139,7 @@ static uint64 (*syscalls[])(void) = {
 [SYS_schedstat]   sys_schedstat,
 [SYS_time_rdtime] sys_time_rdtime,
 [SYS_setickets]   sys_setickets,
+[SYS_pmc]         sys_pmc,
 [SYS_dumps]       sys_dumps,
 };
 

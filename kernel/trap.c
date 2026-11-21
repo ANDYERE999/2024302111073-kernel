@@ -114,17 +114,34 @@ usertrap(void)
     syscall();
   } else if ((which_dev = devintr()) != 0) {
     // ok
-  } else if (r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
+  } else if (r_scause() == 15) {
     /*
-     * 用户态页错误：
+     * Store/AMO Page Fault（写缺页异常，scause == 15）：
+     * 根据个性化参数 LAB5_KILL_SEMANTICS 处理已被标记 killed 的进程：
+     *   0 = 立即终止且不执行 COW 页面复制；
+     *   1 = 允许先完成当前缺页复制，再在 usertrap() 末尾检查 killed 退出。
+     */
+    uint64 va = r_stval();
+#if LAB5_KILL_SEMANTICS == 0
+    if (killed(p))
+      exit(-1);
+#endif
+    // 合法 COW 页由 cow_alloc 完成分离或原地恢复 PTE_W；非法写入（如写代码段/guard 页）
+    // 或物理内存耗尽返回 -1，打印异常信息并标记杀死当前用户进程，内核继续运行。
+    if (cow_alloc(p->pagetable, va) < 0) {
+      printf("usertrap: pid=%d store page fault scause=0x%lx va=0x%lx sepc=0x%lx, kill process\n",
+             p->pid, r_scause(), va, r_sepc());
+      setkilled(p);
+    }
+  } else if (r_scause() == 12 || r_scause() == 13) {
+    /*
+     * 用户态取指/读页错误：
      *   12 = instruction page fault（取指）
      *   13 = load page fault（读）
-     *   15 = store/AMO page fault（写）
-     * 常见来源：写代码页（无 W）、访问 guard 页、越过 sbrk 堆顶、
-     * 访问未映射/无 PTE_U 的地址。这里只杀死当前用户进程，内核继续运行。
+     * 常见来源：访问 guard 页、越过 sbrk 堆顶、访问未映射/无 PTE_U 的地址。
+     * 这里只杀死当前用户进程，内核继续运行。
      */
-    const char *kind = (r_scause() == 12) ? "instruction" :
-                       (r_scause() == 13) ? "load" : "store";
+    const char *kind = (r_scause() == 12) ? "instruction" : "load";
     printf("usertrap: pid=%d %s page fault scause=0x%lx va=0x%lx sepc=0x%lx, kill process\n",
            p->pid, kind, r_scause(), r_stval(), r_sepc());
     setkilled(p);

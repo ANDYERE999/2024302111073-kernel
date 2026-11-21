@@ -1,0 +1,6 @@
+# lab5 课程测试 T5-1：fork 后立即 exec("hi") 的零复制断言（delta <= 2）
+SEND zerocopy
+EXPECTMAX 60 hi: user program running, pid=
+EXPECTMAX 60 T5-1 copies: [0-9]+ -> [0-9]+ \(delta [0-2]\)
+EXPECTMAX 60 T5-1 PASS: fork-immediately-exec ~zero copy
+EXPECT sh> 

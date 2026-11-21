@@ -196,6 +196,26 @@ sys_setickets(void)
   return 0;
 }
 
+/*
+ * SYS_pmc (调用号 26)：物理内存计数观测系统调用（lab5 §2.2）
+ *   which == 0 : 返回自启动以来 cow_alloc 实际分配新物理页并完成拷贝的累计次数
+ *                （refcnt == 1 原地恢复 PTE_W 不计入）；
+ *   which == 1 : 返回当前物理页池中满足 refcnt > 1 的共享物理页总数；
+ *   其余值     : 返回 -1。
+ */
+uint64
+sys_pmc(void)
+{
+  int which;
+
+  argint(0, &which);
+  if (which == 0)
+    return kcow_copy_count();
+  if (which == 1)
+    return kshared_count();
+  return (uint64)-1;
+}
+
 uint64
 sys_kill(void)
 {

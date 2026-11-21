@@ -153,7 +153,8 @@ main(void)
 #endif
 
     // 3. 内存管理与虚拟地址分页初始化
-    kinit();         // 物理页面分配器
+    kinit();         // 物理页面分配器（含引用计数数组）
+    kref_selftest(); // Lab 5 阶段一引用计数与回收守恒自测
     kvminit();       // 内核页表创建
     kvminithart();   // 开启 Sv39 硬件地址翻译
 

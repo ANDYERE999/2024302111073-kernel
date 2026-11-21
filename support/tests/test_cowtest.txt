@@ -1,0 +1,12 @@
+# lab5 综合自测 cowtest：交替 COW、多子进程并发、只读代码段写保护、配额降级、exec 参数与坏指针
+SEND cowtest
+EXPECTMAX 60 COWTEST-1 PASS: multi-round alternating COW and refcnt conserved
+EXPECTMAX 60 COWTEST-2 PASS: 6 concurrent children isolated and pmc\(1\) returned to 0
+EXPECTMAX 60 COWTEST-3 PASS: write to read-only text \(0x0\) killed child
+EXPECTMAX 60 \[cow\] pid=[0-9]+ reached LAB5_COW_BUDGET=225, downgrade: continue copying
+EXPECTMAX 60 COWTEST-4 PASS: budget=225 downgrade survived
+EXPECTMAX 60 alpha beta
+EXPECTMAX 60 T5-3 PASS: argc=3 argv\[0\]=echo aligned
+EXPECTMAX 60 COWTEST-5 PASS: exec multi-arg and invalid pointer rejection ok
+EXPECTMAX 60 PASS: cowtest
+EXPECT sh> 

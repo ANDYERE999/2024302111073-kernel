@@ -25,11 +25,21 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "ulayout.h"
+#include "vm.h"
+#include "course_sid.h"
 
 /*
  * the kernel's page table.
  */
 pagetable_t kernel_pagetable;
+
+/*
+ * 写时复制（COW）全局自旋锁：
+ * 串行化双核（-smp 2）下对同一共享物理页的 refcnt 读取、分离拷贝与递减操作，
+ * 防止两颗核心同时看到 refcnt == 2 而各自触发一次冗余拷贝（导致 cowpair 计数偏差）。
+ * 锁序约束：cow_lock -> kmem.lock（绝不在持有 cow_lock 时调用 printf 或获取 p->lock）。
+ */
+static struct spinlock cow_lock;
 
 extern char etext[];     // kernel.ld sets this to end of kernel code.
 extern char trampoline[]; // trampoline.S
@@ -100,6 +110,7 @@ kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
 void
 kvminit(void)
 {
+  initlock(&cow_lock, "cow");
   kernel_pagetable = kvmmake();
 }
 
@@ -581,12 +592,16 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 }
 
 /*
- * 逐页深拷贝父进程地址空间到子进程。
- *   - guard 页没有 PTE，walk 返回 0，直接 continue（跳过空洞）；
- *   - 每个有效页都 kalloc 一个新物理页并 memmove，实现物理隔离；
- *   - trapframe 与 trampoline 不在 [0, sz) 范围内，因此不会被复制：
- *       trapframe 每进程一份，由 allocproc/proc_pagetable 单独创建；
- *       trampoline 是只读代码页，所有进程共享同一物理页。
+ * 父子进程地址空间写时复制（COW）共享映射（lab5 重构）：
+ *   - 遍历父进程 [0, sz) 区间，不分配新的用户数据物理页；
+ *   - 遇到未映射空洞（如 LAB3_GUARD_PAGES 栈下保护页）直接 continue 跳过；
+ *   - 对于原可写页（PTE_W == 1）：同时清除父子 PTE 的 PTE_W 并置上 PTE_COW，
+ *     让双方共享同一物理页；
+ *   - 对于原本只读的代码段（无 PTE_W 且无 PTE_COW）：保持原只读权限共享，
+ *     绝不附加 PTE_COW，确保非法写代码段时能准确识别并杀死进程；
+ *   - 先 mappages 成功后调用 kref_inc(pa)，保证失败回滚时 uvmunmap 严格守恒；
+ *   - 末尾调用 sfence_vma() 刷新当前核 TLB，确保父进程原有可写缓存失效；
+ *   - TRAMPOLINE 与 TRAPFRAME 不在 [0, sz) 范围内，绝不参与 COW。
  */
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
@@ -594,7 +609,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for (i = 0; i < sz; i += PGSIZE) {
     pte = walk(old, i, 0);
@@ -605,27 +619,160 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if ((*pte & (PTE_R | PTE_W | PTE_X)) == 0)
       continue;                 // 非叶子，安全跳过
 
+    acquire(&cow_lock);
     pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U);
+    flags = PTE_FLAGS(*pte) & (PTE_R | PTE_W | PTE_X | PTE_U | PTE_COW | PTE_RSW1);
 
-    if ((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char *)pa, PGSIZE);
+    if (flags & PTE_W) {
+      // 可写页降级为只读 COW，同步写回父进程自身 *pte。
+      flags = (flags & ~PTE_W) | PTE_COW;
+      *pte = PA2PTE(pa) | flags | PTE_V;
+    }
+#if LAB5_REFCNT_SCHEME == 0
+    if ((flags & PTE_COW) && kref_get(pa) >= 2) {
+      // 方案 0：三路及以上共享溢出态置 PTE_RSW1。
+      flags |= PTE_RSW1;
+      *pte = PA2PTE(pa) | flags | PTE_V;
+    }
+#endif
 
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-      kfree(mem);
+    // 先映射至子页表，成功后再递增引用计数，保证失败回滚时不出现 refcnt 泄漏。
+    if (mappages(new, i, PGSIZE, pa, flags) != 0) {
+      release(&cow_lock);
       goto err;
     }
+    kref_inc(pa);
+    release(&cow_lock);
   }
+
+  // 父进程 PTE 写权限已被撤销，必须刷新当前核 TLB。
+  sfence_vma();
   return 0;
 
 err:
-  // 回滚已经复制到子页表的 [0, i) 页（空洞会被自动跳过）。
+  // 回滚已经映射到子页表的 [0, i) 页（uvmunmap 会递减对应物理页 refcnt）。
   if (i > 0) {
     uvmunmap(new, 0, i / PGSIZE, 1);
     vm_prune(new, 2);
   }
+  sfence_vma();
   return -1;
+}
+
+/*
+ * 写时复制（COW）按需分离处理（供 usertrap scause==15 与 copyout 共用）：
+ *   1. 四步合法性判定：va < MAXVA、PTE_V == 1、PTE_U == 1、PTE_COW == 1；
+ *      若已具 PTE_W 直接返回 0；若既无 PTE_W 又无 PTE_COW 属于非法只读写，返回 -1。
+ *   2. 独占原地恢复优化：当 kref_get(old_pa) == 1 时，说明其他共享方已分离或退出，
+ *      直接清除 PTE_COW/PTE_RSW1 并恢复 PTE_W，零拷贝且不计入 pmc(0)。
+ *   3. 共享分离路径（refcnt > 1）：分配新页、先 memmove 拷贝数据并切换 PTE，
+ *      递增 pmc(0) 全局拷贝计数，再调用 kfree(old_pa) 递减旧页计数并刷新 TLB。
+ *   4. 配额降级（LAB5_COW_BUDGET）：按单进程累计 p->cow_copies，达到上限时
+ *      释放锁后打印一次降级告警并继续完成拷贝，不破坏 bench 回归。
+ */
+int
+cow_alloc(pagetable_t pagetable, uint64 va)
+{
+  if (pagetable == 0 || va >= MAXVA)
+    return -1;
+
+  uint64 va0 = PGROUNDDOWN(va);
+  int budget_warn = 0;
+  int warn_pid = 0;
+
+  acquire(&cow_lock);
+
+  pte_t *pte = walk(pagetable, va0, 0);
+  if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0) {
+    release(&cow_lock);
+    return -1;
+  }
+
+  // 若已恢复可写（如并发竞争下的重复进入），直接成功返回。
+  if (*pte & PTE_W) {
+    release(&cow_lock);
+    return 0;
+  }
+
+  // 非 COW 只读页（如 .text 代码段）：拒绝写入，交由调用者杀死进程或报错。
+  if ((*pte & PTE_COW) == 0) {
+    release(&cow_lock);
+    return -1;
+  }
+
+  uint64 old_pa = PTE2PA(*pte);
+  uint flags = PTE_FLAGS(*pte);
+
+  // 优化：refcnt == 1 表示当前进程是该物理页的唯一持有者，原地恢复写权限即可。
+  if (kref_get(old_pa) == 1) {
+    flags = (flags & ~(PTE_COW | PTE_RSW1)) | PTE_W;
+    *pte = PA2PTE(old_pa) | flags;
+    sfence_vma();
+    release(&cow_lock);
+    return 0;
+  }
+
+  // refcnt > 1：分配新物理页执行数据复制。
+  char *new_pa = (char *)kalloc();
+  if (new_pa == 0) {
+    release(&cow_lock);
+    return -1;
+  }
+
+  // 严格先拷贝数据并更新 PTE，再递增全局计数并递减旧页引用计数，最后刷新 TLB。
+  memmove(new_pa, (void *)old_pa, PGSIZE);
+  flags = (flags & ~(PTE_COW | PTE_RSW1)) | PTE_W;
+  *pte = PA2PTE(new_pa) | flags;
+  kcow_copy_inc();
+  kfree((void *)old_pa);
+  sfence_vma();
+
+  // 单进程 COW 配额记账（LAB5_COW_BUDGET）：首次到达配额时打标记，解锁后告警。
+  struct proc *p = myproc();
+  if (p != 0) {
+    p->cow_copies++;
+    if (p->cow_copies == LAB5_COW_BUDGET) {
+      budget_warn = 1;
+      warn_pid = p->pid;
+    }
+  }
+
+  release(&cow_lock);
+
+  if (budget_warn) {
+    printf("[cow] pid=%d reached LAB5_COW_BUDGET=%d, downgrade: continue copying\n",
+           warn_pid, LAB5_COW_BUDGET);
+  }
+  return 0;
+}
+
+// 递归统计一棵 SV39 页表中指向物理页 target_pa 的有效用户叶子表项数量
+// （供 LAB5_REFCNT_SCHEME == 2 页表反向扫描方案在自测时与 refcnt[] 交叉校验）。
+static int
+uvm_scan_level(pagetable_t pagetable, int level, uint64 target_pa)
+{
+  int cnt = 0;
+
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+    if ((pte & PTE_V) == 0)
+      continue;
+    if (pte & (PTE_R | PTE_W | PTE_X)) {
+      if ((pte & PTE_U) && PTE2PA(pte) == target_pa)
+        cnt++;
+    } else if (level > 0) {
+      cnt += uvm_scan_level((pagetable_t)PTE2PA(pte), level - 1, target_pa);
+    }
+  }
+  return cnt;
+}
+
+int
+uvm_scan_refcnt(pagetable_t pagetable, uint64 target_pa)
+{
+  if (pagetable == 0)
+    return 0;
+  return uvm_scan_level(pagetable, 2, target_pa);
 }
 
 // mark a PTE invalid for user access.
@@ -646,6 +793,8 @@ uvmclear(pagetable_t pagetable, uint64 va)
 
 // Copy from kernel to user.
 // 逐页处理：允许缓冲区跨物理页；每页都检查 PTE_V/PTE_U/PTE_W。
+// Lab 5：若目标页为 COW 只读共享页（无 PTE_W 但带 PTE_COW），内核软件查页表
+// 写入不会触发硬件写缺页异常，必须先主动调用 cow_alloc() 分离出独占可写页。
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
@@ -656,10 +805,15 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     if (va0 >= MAXVA)
       return -1;
 
-    // 目标页必须是用户可写页；写代码页/guard 页/trapframe 都会失败。
+    // 目标页必须是用户可写页；若处于 COW 态则先分离，写代码页/guard 页仍拒绝。
     pa0 = walkaddr(pagetable, va0, PTE_W);
-    if (pa0 == 0)
-      return -1;
+    if (pa0 == 0) {
+      if (cow_alloc(pagetable, va0) < 0)
+        return -1;
+      pa0 = walkaddr(pagetable, va0, PTE_W);
+      if (pa0 == 0)
+        return -1;
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)

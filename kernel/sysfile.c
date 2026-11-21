@@ -21,35 +21,27 @@
  */
 
 /*
- * sys_exec - 执行新程序系统调用 (exec)
+ * kexec - 将内嵌程序映像与已拷贝至内核缓冲区的 argv[] 装配到全新用户地址空间（lab5）
  *
- * lab3 的关键要求：先构建“全新地址空间”，全部映射成功后，才释放旧地址空间；
- * 任何一步失败都必须保留旧页表，让进程可以继续运行并返回 -1。
- *
- * 新地址空间布局见 kernel/ulayout.h：
- *   代码段 r-xu | 数据段 rw-u | guard 空洞 | 用户栈 rw-u | 堆（初始为空）
+ * 关键不变式：
+ *   1. 先构建全新页表并完成代码段/数据段/用户栈及 argc/argv 参数装配，
+ *      全部成功后才替换 p->pagetable 并释放旧地址空间；任何失败路径均释放新页表，
+ *      保留旧地址空间不变，确保无物理页泄漏。
+ *   2. 用户栈顶布局（RISC-V LP64 ABI，从高地址 stack_top 向下生长）：
+ *        stack_top   : 用户栈顶高地址边界（4KB 对齐）
+ *        [字符串区]   : 依次压入 argv[0..argc-1] 字符串（每项 16 字节向下对齐）
+ *        [可选 8B 填充]: 位于 ustack[argc] 哨兵与字符串区之间，保证最终 sp % 16 == 0
+ *        ustack[argc]: 0（NULL 结尾哨兵）
+ *        ...
+ *        ustack[0]   : 指向 argv[0] 字符串的用户虚拟地址  <-- 最终 sp 与 a1
+ *   3. 返回值机制：syscall() 会执行 p->trapframe->a0 = syscalls[num]()，
+ *      因此本函数与 sys_exec() 成功时必须返回 argc（由 syscall() 写入 a0），
+ *      失败时返回 -1。
  */
-uint64
-sys_exec(void)
+static int
+kexec(const char *path, char *const argv[], int argc)
 {
-  char path[128];
-  uint64 uargv;
-
-  // 1. 获取程序名；参数数组 argv 留待 lab5 实现完整 exec 时解析。
-  if (argstr(0, path, sizeof(path)) < 0)
-    return -1;
-  argaddr(1, &uargv);
-  (void)uargv;
-
-  // 2. 去掉 shell 输入可能带上的换行/回车/空格。
-  int len = strlen(path);
-  while (len > 0 && (path[len - 1] == '\n' || path[len - 1] == '\r' ||
-                     path[len - 1] == ' ')) {
-    path[len - 1] = '\0';
-    len--;
-  }
-
-  // 3. 在内嵌程序表中查找：二进制范围、代码/数据边界、含 bss 的内存范围。
+  // 1. 在内嵌程序表中查找：二进制范围、代码/数据边界、含 bss 的内存范围。
   uint64 start = 0, bin_end = 0, data_start = 0, mem_end = 0;
   if (uprog_find(path, &start, &bin_end, &data_start, &mem_end) < 0)
     return -1;
@@ -63,7 +55,8 @@ sys_exec(void)
     return -1;
 
   uint64 image_end = PGROUNDUP(memsz);
-  uint64 heapbase = USER_HEAP_BASE(image_end);
+  uint64 stack_base = USER_STACK_BASE(image_end);
+  uint64 heapbase = USER_HEAP_BASE(image_end); // 同时也是用户栈顶 stack_top
 
   // 用户地址空间不能撞上 TRAPFRAME/TRAMPOLINE 高地址区。
   if (heapbase >= TRAPFRAME)
@@ -71,42 +64,155 @@ sys_exec(void)
 
   struct proc *p = myproc();
 
-  // 4. 创建全新页表（其中已映射 trampoline 与当前进程的 trapframe）。
+  // 2. 创建全新页表（其中已映射 trampoline 与当前进程的 trapframe）。
   pagetable_t pagetable = proc_pagetable(p);
   if (pagetable == 0)
     return -1;
 
-  // 5. 装载代码段与数据段；失败则只释放新页表，旧地址空间原封不动。
+  // 3. 装载代码段与数据段；失败则只释放新页表，旧地址空间原封不动。
   if (uvmload(pagetable, start, filesz, memsz, data_start) < 0) {
     proc_freepagetable(pagetable, 0);
     return -1;
   }
 
-  // 6. 映射 guard 页之后的用户栈。
-  if (uvmallocat(pagetable, USER_STACK_BASE(image_end),
-                 USER_STACK_PAGES, PTE_R | PTE_W) < 0) {
+  // 4. 映射 guard 页之后的用户栈 [stack_base, heapbase)。
+  if (uvmallocat(pagetable, stack_base, USER_STACK_PAGES, PTE_R | PTE_W) < 0) {
     // uvmload 已经映射了 [0, image_end)，必须一并释放。
     proc_freepagetable(pagetable, image_end);
     return -1;
   }
 
-  // 7. 全部映射成功，提交新地址空间。
+  // 5. 在新用户栈顶按 16 字节对齐压入 argv[] 字符串本体与指针数组。
+  uint64 sp = heapbase;
+  uint64 ustack[MAXARG + 1];
+
+  // 第一步：压入各参数字符串（含 '\0'），并记录各自用户虚拟地址 ustack[i]。
+  for (int i = 0; i < argc; i++) {
+    uint64 slen = (uint64)strlen(argv[i]) + 1;
+    if (sp < stack_base || slen > sp - stack_base)
+      goto bad;
+    sp -= slen;
+    sp &= ~0xfULL; // 按 16 字节向下对齐
+    if (sp < stack_base)
+      goto bad;
+    if (copyout(pagetable, sp, (char *)argv[i], slen) < 0)
+      goto bad;
+    ustack[i] = sp;
+  }
+  ustack[argc] = 0; // NULL 结尾哨兵
+
+  // 第二步：为 ustack[0..argc] 指针数组腾出空间并按 16 字节向下对齐，
+  // 使对齐填充位于 ustack[argc] 上方，确保最终 sp == &argv[0] 且 sp % 16 == 0。
+  uint64 ptrs_bytes = (uint64)(argc + 1) * sizeof(uint64);
+  if (sp < stack_base || ptrs_bytes > sp - stack_base)
+    goto bad;
+  sp -= ptrs_bytes;
+  sp &= ~0xfULL;
+  if (sp < stack_base)
+    goto bad;
+  if (copyout(pagetable, sp, (char *)ustack, ptrs_bytes) < 0)
+    goto bad;
+
+  // 6. 全部映射与参数装配成功，原子提交新地址空间。
   pagetable_t oldpagetable = p->pagetable;
   uint64 oldsz = p->sz;
 
   p->pagetable = pagetable;
   p->sz = heapbase;
   p->heapbase = heapbase;
+  p->cow_copies = 0; // 替换程序映像后重置本进程的 COW 配额计数
 
-  // 8. 重置用户现场：入口 0，栈顶 heapbase（16 字节对齐）。
+  // 7. 设置用户入口现场：入口 VA 0，sp = 栈顶，a1 = argv 首地址（a0 由返回值 argc 写入）。
   p->trapframe->epc = 0;
-  p->trapframe->sp = heapbase;
+  p->trapframe->sp = sp;
+  p->trapframe->a1 = sp;
 
-  // 9. 旧地址空间现在才可以安全释放。
+  // 8. 旧地址空间现在才可以安全释放（递减共享页 refcnt）。
   proc_freepagetable(oldpagetable, oldsz);
 
   safestrcpy(p->name, path, sizeof(p->name));
-  return 0;
+  return argc;
+
+bad:
+  // 新页表已映射 [0, image_end) 与用户栈 [stack_base, heapbase)，统一回收避免泄漏。
+  proc_freepagetable(pagetable, heapbase);
+  return -1;
+}
+
+/*
+ * sys_exec - 执行新程序系统调用 (exec)
+ *
+ * 从旧用户地址空间安全提取 path 与 argv[] 字符串数组：
+ *   - 拒绝空 uargv 指针、越界/未映射指针、超过 MAXARG 个参数或总长度超过 1 页的参数；
+ *   - 使用 kalloc() 分配 1 页临时内核缓冲区存放参数字符串，避免在内核栈开大数组溢出；
+ *   - 无论成功或失败均释放该临时内核页，保证零泄漏。
+ */
+uint64
+sys_exec(void)
+{
+  char path[MAXPATH];
+  uint64 uargv;
+  char *kargv[MAXARG];
+  int argc = 0;
+
+  // 1. 提取程序路径名与用户态 argv 指针。
+  if (argstr(0, path, sizeof(path)) < 0)
+    return -1;
+  argaddr(1, &uargv);
+  // 用户态 0x0 映射着只读代码段，显式拒绝 NULL argv 指针防止误读代码页。
+  if (uargv == 0)
+    return -1;
+
+  // 2. 兼容去掉末尾可能残留的换行/回车/空格。
+  int len = strlen(path);
+  while (len > 0 && (path[len - 1] == '\n' || path[len - 1] == '\r' ||
+                     path[len - 1] == ' ')) {
+    path[len - 1] = '\0';
+    len--;
+  }
+  if (len == 0)
+    return -1;
+
+  // 3. 分配 1 页临时内核缓冲区，逐项从旧地址空间读取 argv[i] 指针与字符串。
+  char *argbuf = (char *)kalloc();
+  if (argbuf == 0)
+    return -1;
+
+  struct proc *p = myproc();
+  uint64 off = 0;
+  int ret = -1;
+
+  for (int i = 0; ; i++) {
+    if (i >= MAXARG)
+      goto out;
+
+    uint64 ptr_va = uargv + (uint64)i * sizeof(uint64);
+    if (ptr_va < uargv) // 防止无符号地址加法溢出
+      goto out;
+
+    uint64 uarg = 0;
+    if (fetchaddr(ptr_va, &uarg) != 0)
+      goto out;
+
+    if (uarg == 0)
+      break;
+
+    if (off >= PGSIZE)
+      goto out;
+
+    if (copyinstr(p->pagetable, argbuf + off, uarg, PGSIZE - off) < 0)
+      goto out;
+
+    kargv[argc++] = argbuf + off;
+    off += (uint64)strlen(argbuf + off) + 1;
+  }
+
+  // 4. 装载新程序并装配用户栈；成功时返回 argc，经 syscall() 写入 p->trapframe->a0。
+  ret = kexec(path, kargv, argc);
+
+out:
+  kfree(argbuf);
+  return (uint64)ret;
 }
 
 /*

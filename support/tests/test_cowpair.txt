@@ -1,0 +1,5 @@
+# lab5 课程测试 T5-2：COW 配对写、数据隔离与 refcnt==1 原地复用精确对账（delta == 2）
+SEND cowpair
+EXPECTMAX 60 T5-2 copies delta = 2 \(expect 2\)
+EXPECTMAX 60 T5-2 PASS: pair-write exact 2 copies, data isolated
+EXPECT sh> 

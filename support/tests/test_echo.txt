@@ -1,0 +1,5 @@
+# lab5 课程测试 T5-3：exec 用户栈 argc/argv 装配、NULL 哨兵与 16 字节对齐校验
+SEND echo hi
+EXPECTMAX 60 ^hi$
+EXPECTMAX 60 T5-3 PASS: argc=2 argv\[0\]=echo aligned
+EXPECT sh> 

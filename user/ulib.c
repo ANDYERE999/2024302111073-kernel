@@ -76,9 +76,10 @@ gets(char *buf, int max)
     cc = read(0, &c, 1);
     if (cc < 1)
       break;
-    buf[i++] = c;
+    // 不把行尾换行/回车写入 buf，配合 lab5 升级版 sh.c 的空白分词与空行判断。
     if (c == '\n' || c == '\r')
       break;
+    buf[i++] = c;
   }
   buf[i] = '\0';
   return buf;

@@ -175,6 +175,7 @@ found:
   p->cpu_ticks = 0;
   p->last_slice_ticks = 0;
   p->tickets = LAB4_DEFAULT_TICKETS;
+  p->cow_copies = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -223,6 +224,7 @@ freeproc(struct proc *p)
   p->cpu_ticks = 0;
   p->last_slice_ticks = 0;
   p->tickets = 0;
+  p->cow_copies = 0;
   p->state = UNUSED;
 }
 
@@ -339,6 +341,16 @@ userinit(void)
   if (uvmallocat(p->pagetable, USER_STACK_BASE(image_end),
                  USER_STACK_PAGES, PTE_R | PTE_W) < 0)
     panic("userinit: user stack failed");
+
+#if LAB5_REFCNT_SCHEME == 2
+  // 方案 2（页表反向扫描）自测核对：验证单进程页表反向扫描映射数与 refcnt[] 一致。
+  {
+    uint64 code_pa = walkaddr(p->pagetable, 0, PTE_R);
+    if (code_pa == 0 ||
+        uvm_scan_refcnt(p->pagetable, code_pa) != (int)kref_get(code_pa))
+      panic("userinit: scheme2 scan refcnt mismatch");
+  }
+#endif
 
   p->sz = heapbase;
   p->heapbase = heapbase;
