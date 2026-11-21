@@ -14,6 +14,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
 
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest alt schedtest
 UPROGS += bench lottery_test stride_test
+UPROGS += zerocopy cowpair echo
 
 OBJS = \
   kernel/entry.o \

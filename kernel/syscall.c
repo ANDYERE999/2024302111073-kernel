@@ -8,7 +8,7 @@
 #include "defs.h"
 
 #ifndef SYS_dumps
-#define SYS_dumps 26
+#define SYS_dumps 27
 #endif
 
 // Fetch the uint64 at addr from the current process.
