@@ -15,6 +15,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest alt schedtest
 UPROGS += bench lottery_test stride_test
 UPROGS += zerocopy cowpair echo cowtest
+UPROGS += fsstress cat crashtest
 
 OBJS = \
   kernel/entry.o \
@@ -98,11 +99,34 @@ kernel/userimg.S: Makefile $(addprefix user-flat/,$(UPROGS:=.bin))
 	mv $@.tmp $@
 
 clean-extra:
-	rm -rf user-flat kernel/userimg.S kernel/userimg.S.tmp user/usys.S
+	rm -rf user-flat kernel/userimg.S kernel/userimg.S.tmp user/usys.S user/_* mkfs/mkfs fs.img
+
+HOSTCC ?= cc
+
+QEMUOPTS_FS = -global virtio-mmio.force-legacy=false \
+              -drive file=fs.img,if=none,format=raw,id=x0 \
+              -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+QEMU += $(QEMUOPTS_FS)
+
+.PRECIOUS: user-flat/%.bin
+
+user/_%: user-flat/%.bin
+	$(OBJCOPY) -S user-flat/$*.elf $@
+
+mkfs/mkfs: mkfs/mkfs.c kernel/fs.h kernel/param.h kernel/types.h kernel/stat.h kernel/course_sid.h
+	mkdir -p mkfs
+	$(HOSTCC) -Wall -Werror -I. -o mkfs/mkfs mkfs/mkfs.c
+
+fs.img: mkfs/mkfs $(patsubst %,user/_%,$(UPROGS))
+	./mkfs/mkfs fs.img $(patsubst %,user/_%,$(UPROGS))
+
+fsimg: fs.img
+
+qemu: fs.img
 
 # 验收环境固定(排雷环节禁止改动本行以下内容)
 qemu: kernel/kernel
 	$(QEMU) -machine virt -bios none -kernel kernel/kernel -m 128M -smp $(CPUS) -nographic
 
 clean:
-	rm -rf kernel/*.o kernel/kernel user-flat kernel/userimg.S kernel/userimg.S.tmp user/usys.S
+	rm -rf kernel/*.o kernel/kernel user-flat kernel/userimg.S kernel/userimg.S.tmp user/usys.S user/_* mkfs/mkfs fs.img

@@ -9,4 +9,6 @@ kernel/userimg.S.tmp
 user/usys.S
 user-flat/
 fs.img
+user/_*
+mkfs/mkfs
 提交-*.zip
