@@ -107,6 +107,8 @@ struct proc {
   struct trapframe *trapframe; // data page for trampoline.S
   struct context context;      // swtch() here to run process
   int cow_copies;              // 单进程累计 COW 实际拷贝次数（对照 LAB5_COW_BUDGET）
+  struct file *ofile[NOFILE];  // Open files
+  struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
 };
 

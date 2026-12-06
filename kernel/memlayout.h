@@ -29,6 +29,9 @@
 #define VIRTIO0     0x10001000
 #define VIRTIO0_IRQ 1
 
+// SiFive test device (for controlled crash reset)
+#define TEST_DEVICE_PA 0x100000L
+
 // core-local interrupt controller (CLINT)
 #define CLINT_BASE  0x02000000L
 #define CLINT(hart) (CLINT_BASE + (hart) * 4)

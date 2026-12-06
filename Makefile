@@ -15,7 +15,7 @@ UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
 UPROGS = sh hi spin badecall bufstorm badaccess memcap dump memtest alt schedtest
 UPROGS += bench lottery_test stride_test
 UPROGS += zerocopy cowpair echo cowtest
-UPROGS += fsstress cat crashtest
+UPROGS += fsstress cat crashtest fstest
 
 OBJS = \
   kernel/entry.o \
@@ -36,7 +36,13 @@ OBJS = \
   kernel/syscall.o \
   kernel/sysproc.o \
   kernel/sysfile.o \
-  kernel/userimg.o
+  kernel/sleeplock.o \
+  kernel/bio.o \
+  kernel/log.o \
+  kernel/fs.o \
+  kernel/file.o \
+  kernel/virtio_disk.o \
+  kernel/crash.o
 
 kernel/kernel: $(OBJS) kernel/kernel.ld
 	$(LD) -T kernel/kernel.ld -o $@ $(OBJS)

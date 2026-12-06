@@ -158,12 +158,16 @@ main(void)
     kvminit();       // 内核页表创建
     kvminithart();   // 开启 Sv39 硬件地址翻译
 
-    // 4. 进程与中断机制初始化
+    // 4. 进程、中断与文件系统子系统初始化
     procinit();      // 进程表与内核栈映射
     trapinit();      // 陷阱锁初始化
     trapinithart();  // 安装内核陷阱向量 kernelvec
     plicinit();      // PLIC 中断控制器硬件配置
     plicinithart();  // 开启当前 CPU 核心的 PLIC 外部中断响应
+    binit();         // 块缓存初始化
+    iinit();         // inode 表初始化
+    fileinit();      // 打开文件表与控制台设备注册
+    virtio_disk_init(); // VirtIO 磁盘设备初始化
 
     // 5. 加载并装配第一个用户态进程 Shell (sh)
     userinit();

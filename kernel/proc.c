@@ -3,6 +3,9 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "sleeplock.h"
+#include "fs.h"
+#include "file.h"
 #include "proc.h"
 #include "defs.h"
 #include "ulayout.h"
@@ -18,7 +21,6 @@ struct spinlock pid_lock;
 
 extern void forkret(void);
 extern char trampoline[];
-extern uint64 _uprog_table[];
 
 // Helps ensure that wakeups of wait()ing
 // parents are not lost. Helps obey the
@@ -27,50 +29,6 @@ extern uint64 _uprog_table[];
 struct spinlock wait_lock;
 
 void freeproc(struct proc *p);
-
-/*
- * 在内嵌程序表中查找程序。
- *
- * lab3 扩展后的表项 ABI（由 Makefile 的 kernel/userimg.S 生成）：
- *   .quad start       内核镜像中平铺二进制的起始地址（装载到用户 VA 0）
- *   .quad bin_end     内核镜像中平铺二进制的结束地址
- *   .quad data_start  用户 VA：代码/只读段与数据段的页对齐边界
- *   .quad mem_end     用户 VA：程序虚拟内存结束地址（含 .bss）
- *   .asciz "name"
- *   .balign 8
- * 下一项从“本程序二进制结束地址”按 8 字节对齐开始。
- */
-int
-uprog_find(const char *name, uint64 *pstart, uint64 *pbinend,
-           uint64 *pdatastart, uint64 *pmemend)
-{
-  char *p = (char *)_uprog_table;
-
-  while (1) {
-    uint64 start = *(uint64 *)p;
-    uint64 bin_end = *(uint64 *)(p + 8);
-    uint64 data_start = *(uint64 *)(p + 16);
-    uint64 mem_end = *(uint64 *)(p + 24);
-
-    // 哨兵项：四个字段全 0。
-    if (start == 0 && bin_end == 0 && data_start == 0 && mem_end == 0)
-      break;
-
-    char *pname = p + 32;
-    if (strcmp(name, pname) == 0) {
-      *pstart = start;
-      *pbinend = bin_end;
-      *pdatastart = data_start;
-      *pmemend = mem_end;
-      return 0;
-    }
-
-    // 关键：下一项在“本程序二进制结束”之后，而不是名字之后。
-    // Makefile 在 _uprog_*_end 之后有 .balign 8，因此按 bin_end 向上对齐。
-    p = (char *)(((uint64)bin_end + 7) & ~7ULL);
-  }
-  return -1;
-}
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed and preceded by a
@@ -319,56 +277,15 @@ userinit(void)
   p = allocproc();
   initproc = p;
 
-  uint64 start = 0, bin_end = 0, data_start = 0, mem_end = 0;
-  if (uprog_find("sh", &start, &bin_end, &data_start, &mem_end) < 0)
-    panic("userinit: sh not found in _uprog_table");
+  p->sz = 0;
+  p->heapbase = 0;
+  p->cwd = 0;
+  for (int i = 0; i < NOFILE; i++)
+    p->ofile[i] = 0;
 
-  uint64 filesz = bin_end - start; // 两个都是内核镜像内地址
-  uint64 memsz = mem_end;          // end 是用户虚拟地址，镜像起点为 0
-  if (filesz == 0 || memsz < filesz)
-    panic("userinit: bad sh image");
-
-  uint64 image_end = PGROUNDUP(memsz);
-  uint64 heapbase = USER_HEAP_BASE(image_end);
-  if (heapbase >= TRAPFRAME)
-    panic("userinit: image too large");
-
-  // 代码段 + 数据段 + bss。
-  if (uvmload(p->pagetable, start, filesz, memsz, data_start) < 0)
-    panic("userinit: uvmload failed");
-
-  // guard 页之后的用户栈（可读写、用户态可访问）。
-  if (uvmallocat(p->pagetable, USER_STACK_BASE(image_end),
-                 USER_STACK_PAGES, PTE_R | PTE_W) < 0)
-    panic("userinit: user stack failed");
-
-#if LAB5_REFCNT_SCHEME == 2
-  // 方案 2（页表反向扫描）自测核对：验证单进程页表反向扫描映射数与 refcnt[] 一致。
-  {
-    uint64 code_pa = walkaddr(p->pagetable, 0, PTE_R);
-    if (code_pa == 0 ||
-        uvm_scan_refcnt(p->pagetable, code_pa) != (int)kref_get(code_pa))
-      panic("userinit: scheme2 scan refcnt mismatch");
-  }
-#endif
-
-  p->sz = heapbase;
-  p->heapbase = heapbase;
-
-  // prepare user register state
-  p->trapframe->epc = 0;       // user main starts at virtual address 0
-  p->trapframe->sp = heapbase; // 用户栈顶（栈向下增长）
-
-  safestrcpy(p->name, "sh", sizeof(p->name));
+  safestrcpy(p->name, "init", sizeof(p->name));
 
   p->state = RUNNABLE;
-
-  /*
-   * dump_pagetable 观测规范：首个用户进程页表装配完成、返回用户态之前
-   * 自动输出一次，便于和 lab0 地址空间快照图逐项对照。
-   */
-  dump_pagetable(p->pagetable);
-
   release(&p->lock);
 }
 
@@ -434,6 +351,13 @@ fork(void)
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
+  // increment reference counts on open file descriptors.
+  for (int i = 0; i < NOFILE; i++) {
+    if (p->ofile[i])
+      np->ofile[i] = filedup(p->ofile[i]);
+  }
+  np->cwd = p->cwd ? idup(p->cwd) : 0;
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -461,6 +385,22 @@ exit(int status)
 
   if (p == initproc)
     panic("init exiting");
+
+  // Close all open files.
+  for (int fd = 0; fd < NOFILE; fd++) {
+    if (p->ofile[fd]) {
+      struct file *f = p->ofile[fd];
+      fileclose(f);
+      p->ofile[fd] = 0;
+    }
+  }
+
+  if (p->cwd) {
+    begin_op();
+    iput(p->cwd);
+    end_op();
+    p->cwd = 0;
+  }
 
   acquire(&wait_lock);
 
@@ -682,6 +622,39 @@ forkret(void)
 
   if (first) {
     first = 0;
+    intr_on();
+    fsinit(ROOTDEV);
+
+#ifdef LAB6_SELFTEST
+    bio_selftest();
+    log_selftest();
+#endif
+
+    struct proc *p = myproc();
+    p->cwd = namei("/");
+
+    struct file *f0 = filealloc();
+    struct file *f1 = filealloc();
+    if (f0 == 0 || f1 == 0)
+      panic("forkret: filealloc");
+    f0->type = FD_DEVICE;
+    f0->major = CONSOLE;
+    f0->readable = 1;
+    f0->writable = 0;
+    p->ofile[0] = f0;
+
+    f1->type = FD_DEVICE;
+    f1->major = CONSOLE;
+    f1->readable = 0;
+    f1->writable = 1;
+    p->ofile[1] = f1;
+    p->ofile[2] = filedup(f1);
+
+    char *sh_argv[] = { "sh", 0 };
+    if (kexec("/sh", sh_argv) < 0)
+      panic("forkret: kexec /sh failed");
+
+    dump_pagetable(p->pagetable);
   }
 
   usertrapret();

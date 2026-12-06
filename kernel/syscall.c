@@ -7,10 +7,6 @@
 #include "syscall.h"
 #include "defs.h"
 
-#ifndef SYS_dumps
-#define SYS_dumps 27
-#endif
-
 // Fetch the uint64 at addr from the current process.
 int
 fetchaddr(uint64 addr, uint64 *ip)
@@ -110,7 +106,7 @@ extern uint64 sys_schedstat(void);
 extern uint64 sys_time_rdtime(void);
 extern uint64 sys_setickets(void);
 extern uint64 sys_pmc(void);
-extern uint64 sys_dumps(void);
+extern uint64 sys_crash_at(void);
 
 // An array mapping syscall numbers to handler functions.
 static uint64 (*syscalls[])(void) = {
@@ -140,7 +136,7 @@ static uint64 (*syscalls[])(void) = {
 [SYS_time_rdtime] sys_time_rdtime,
 [SYS_setickets]   sys_setickets,
 [SYS_pmc]         sys_pmc,
-[SYS_dumps]       sys_dumps,
+[SYS_crash_at]    sys_crash_at,
 };
 
 void

@@ -8,6 +8,12 @@ struct context;
 struct spinlock;
 struct trapframe;
 struct cpu;
+struct buf;
+struct sleeplock;
+struct superblock;
+struct inode;
+struct file;
+struct stat;
 
 // console.c
 void            consoleinit(void);
@@ -49,7 +55,6 @@ int             cpuid(void);
 void            exit(int);
 int             fork(void);
 int             growproc(int);
-int             uprog_find(const char *, uint64 *, uint64 *, uint64 *, uint64 *);
 int             dump_proc(int);
 void            proc_mapstacks(pagetable_t);
 pagetable_t     proc_pagetable(struct proc *);
@@ -127,6 +132,73 @@ int             copyinstr(pagetable_t, char *, uint64, uint64);
 int             cow_alloc(pagetable_t, uint64);
 int             uvm_scan_refcnt(pagetable_t, uint64);
 void            dump_pagetable(pagetable_t);
+
+// bio.c
+void            binit(void);
+struct buf*     bread(uint, uint);
+void            brelse(struct buf*);
+void            bwrite(struct buf*);
+void            bpin(struct buf*);
+void            bunpin(struct buf*);
+#ifdef LAB6_SELFTEST
+void            bio_selftest(void);
+#endif
+
+// log.c
+void            initlog(int, struct superblock*);
+void            begin_op(void);
+void            end_op(void);
+void            log_write(struct buf*);
+#ifdef LAB6_SELFTEST
+void            log_selftest(void);
+#endif
+
+// fs.c
+void            fsinit(int);
+int             dirlink(struct inode*, char*, uint);
+struct inode*   dirlookup(struct inode*, char*, uint*);
+struct inode*   ialloc(uint, short);
+struct inode*   idup(struct inode*);
+void            iinit(void);
+void            ilock(struct inode*);
+void            iput(struct inode*);
+void            iunlock(struct inode*);
+void            iunlockput(struct inode*);
+void            iupdate(struct inode*);
+int             namecmp(const char*, const char*);
+struct inode*   namei(char*);
+struct inode*   nameiparent(char*, char*);
+int             readi(struct inode*, int, uint64, uint, uint);
+void            stati(struct inode*, struct stat*);
+int             writei(struct inode*, int, uint64, uint, uint);
+void            itrunc(struct inode*);
+
+// file.c
+struct file*    filealloc(void);
+void            fileclose(struct file*);
+struct file*    filedup(struct file*);
+void            fileinit(void);
+int             fileread(struct file*, uint64, int);
+int             filestat(struct file*, uint64);
+int             filewrite(struct file*, uint64, int);
+
+// sleeplock.c
+void            acquiresleep(struct sleeplock*);
+void            releasesleep(struct sleeplock*);
+int             holdingsleep(struct sleeplock*);
+void            initsleeplock(struct sleeplock*, char*);
+
+// virtio_disk.c
+void            virtio_disk_init(void);
+void            virtio_disk_rw(struct buf*, int);
+void            virtio_disk_intr(void);
+
+// crash.c
+int             crash_should_fire(int);
+void            crash_at(int);
+
+// sysfile.c
+int             kexec(char*, char**);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))

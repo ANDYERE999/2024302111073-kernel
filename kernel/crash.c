@@ -55,7 +55,8 @@ crash_at(int stage)
 uint64
 sys_crash_at(void)
 {
-  int stage = argint(0);
+  int stage = 0;
+  argint(0, &stage);
   if (stage < 0 || stage > 5)
     return -1;
   if (stage == CRASH_BEFORE_OP)
