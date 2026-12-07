@@ -157,8 +157,7 @@ filewrite(struct file *f, uint64 addr, int n)
       return -1;
     ret = devsw[f->major].write(1, addr, n);
   } else if (f->type == FD_INODE) {
-    // Write a few blocks at a time to avoid exceeding
-    // the maximum log transaction size (OP_MAX_BLOCKS).
+    // [Lab6 分块写事务] 按 OP_MAX_BLOCKS=6 切分单次写入，防止单笔子事务超出固定块上限
     int max = ((OP_MAX_BLOCKS - 1 - 1 - 2) / 2) * BSIZE;
     int i = 0;
     while (i < n) {

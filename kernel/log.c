@@ -10,6 +10,8 @@
 #include "buf.h"
 #include "course_sid.h"
 
+// [Lab6 缓存/日志协同限流] 本学号 LAB6_BUF_SLOTS=9 < LAB6_LOG_BLOCKS=25，
+// 故 LOG_PIN_CAP = min(9-3, 25) = 6，始终预留 3 个非固定槽位防止 bget: no buffers
 #define LOG_PIN_CAP   ((LAB6_BUF_SLOTS - 3 < LAB6_LOG_BLOCKS) ? (LAB6_BUF_SLOTS - 3) : LAB6_LOG_BLOCKS)
 #define OP_MAX_BLOCKS ((LOG_PIN_CAP < MAXOPBLOCKS) ? LOG_PIN_CAP : MAXOPBLOCKS)
 
@@ -102,6 +104,8 @@ write_head(void)
   brelse(buf);
 }
 
+// [Lab6 阶段二] 开机崩溃恢复：若日志头 header.n > 0，说明断电发生在提交点之后，
+// 调用 install_trans(1) 幂等重放至原位并清零日志头
 static void
 recover_from_log(void)
 {
@@ -115,7 +119,7 @@ recover_from_log(void)
   }
 }
 
-// Called at the start of each FS system call.
+// [Lab6 阶段二] 事务准入控制：提交中或预留固定块数超过 LOG_PIN_CAP 时休眠等待
 void
 begin_op(void)
 {
@@ -187,24 +191,25 @@ write_log(void)
   }
 }
 
+// [Lab6 WAL 四步提交协议 + 阶段三断电注入点]
 static void
 commit(void)
 {
   if (log.lh.n > 0) {
-    write_log(); // Write modified blocks from cache to log
+    write_log(); // 步骤 1：将脏块拷贝到磁盘日志数据区（含 Stage 1 检查点）
     if (crash_should_fire(CRASH_LOG_WRITTEN))
-      crash_at(CRASH_LOG_WRITTEN);
+      crash_at(CRASH_LOG_WRITTEN); // Stage 2：日志数据已落盘、提交头未写前断电
 
-    write_head(); // Write header to disk -- the real commit point
+    write_head(); // 步骤 2：【原子提交点】将 header.n > 0 写入磁盘日志头块
     if (crash_should_fire(CRASH_HEADER_DONE))
-      crash_at(CRASH_HEADER_DONE);
+      crash_at(CRASH_HEADER_DONE); // Stage 3：提交头刚落盘、原位安装前断电
 
-    install_trans(0); // Now install writes to home locations
+    install_trans(0); // 步骤 3：拷贝回原位块并 bunpin 解除固定（含 Stage 4 检查点）
     if (crash_should_fire(CRASH_INSTALL_DONE))
-      crash_at(CRASH_INSTALL_DONE);
+      crash_at(CRASH_INSTALL_DONE); // Stage 5：原位写完、清零日志头前断电
 
     log.lh.n = 0;
-    write_head(); // Erase the transaction from the log
+    write_head(); // 步骤 4：清零磁盘日志头，标志事务彻底结束
   }
 }
 
@@ -219,7 +224,7 @@ log_write(struct buf *b)
   acquire(&log.lock);
   for (i = 0; i < log.lh.n; i++) {
     if (log.lh.block[i] == (int)b->blockno) {
-      // Log absorption: same block modified again in current transaction.
+      // [Lab6 同块写吸收] 同一块在当前事务内重复修改，直接复用原下标，不重复占槽也不重复 bpin
       break;
     }
   }
@@ -227,7 +232,7 @@ log_write(struct buf *b)
     if (log.lh.n >= LAB6_LOG_BLOCKS || log.lh.n >= LOG_PIN_CAP || log.lh.n >= log.size - 1)
       panic("too big a transaction");
     log.lh.block[log.lh.n++] = b->blockno;
-    bpin(b);
+    bpin(b); // 固定脏块在缓存中，严禁在事务提交前被 bget 淘汰写回原位
   }
   b->dirty = 1;
   release(&log.lock);

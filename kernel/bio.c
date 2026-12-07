@@ -53,7 +53,8 @@ bget(uint dev, uint blockno)
 
   acquire(&bcache.lock);
 
-  // 1. Check if block is already cached.
+  // 1. [Lab6 块缓存命中] 递增引用计数后立即释放自旋锁，再获取睡眠锁；
+  //    FIFO 策略（LAB6_REPLACE_POLICY == 1）命中时绝不更新 b->seq
   for (int i = 0; i < LAB6_BUF_SLOTS; i++) {
     b = &bcache.buf[i];
     if (b->dev == dev && b->blockno == blockno) {
@@ -65,7 +66,7 @@ bget(uint dev, uint blockno)
     }
   }
 
-  // 2. Not cached: pick an unreferenced victim with smallest FIFO seq.
+  // 2. [Lab6 块缓存未命中] 在 refcnt == 0 的未固定槽位中，按 FIFO 选 seq 最小的牺牲槽位
   struct buf *victim = 0;
   for (int i = 0; i < LAB6_BUF_SLOTS; i++) {
     b = &bcache.buf[i];
@@ -80,9 +81,9 @@ bget(uint dev, uint blockno)
     panic("bget: no buffers");
   }
 
-  // 3. If victim is dirty, write it back to its old disk block before reuse.
+  // 3. [Lab6 脏块淘汰写回] 若牺牲槽位为脏块，先置 refcnt=1 占位，释放自旋锁后同步写回原盘块
   if (victim->valid && victim->dirty) {
-    // Pin victim while we release bcache.lock for disk I/O.
+    // 固定 victim 防止写盘期间被其他进程选中
     victim->refcnt = 1;
     release(&bcache.lock);
 
@@ -90,8 +91,7 @@ bget(uint dev, uint blockno)
     virtio_disk_rw(victim, 1);
     victim->dirty = 0;
 
-    // Re-acquire bcache.lock and check whether another process loaded
-    // (dev, blockno) into a different slot during the writeback window.
+    // [Lab6 单例不变式二次查重] 写盘释放锁期间若已有其他进程装入目标块，则放弃 victim 并复用对方槽位
     acquire(&bcache.lock);
     for (int i = 0; i < LAB6_BUF_SLOTS; i++) {
       struct buf *other = &bcache.buf[i];

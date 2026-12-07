@@ -621,6 +621,8 @@ forkret(void)
   release(&myproc()->lock);
 
   if (first) {
+    // [Lab6 首个进程挂载与启动] 必须在 forkret 开中断且有进程上下文后调用 fsinit()，
+    // 否则 bread() 等待磁盘中断调用 sleep() 会在 main() 中触发 panic("sched locks")
     first = 0;
     intr_on();
     fsinit(ROOTDEV);

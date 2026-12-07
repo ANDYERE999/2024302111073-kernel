@@ -62,10 +62,10 @@ kvmmake(void)
   // UART 寄存器：内核 console.c 直接读写，必须恒等映射。
   kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
 
-  // virtio mmio disk interface
+  // [Lab6 硬件接线] VirtIO 磁盘 MMIO 寄存器恒等映射（避免访盘触发 S 态页错误）
   kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
 
-  // SiFive test reset device (for crash_at)
+  // [Lab6 硬件接线] SiFive 测试复位设备恒等映射（供 crash_at 写 0x7777 触发热复位）
   kvmmap(kpgtbl, TEST_DEVICE_PA, TEST_DEVICE_PA, PGSIZE, PTE_R | PTE_W);
 
   // PLIC：内核 plic.c 进行 claim/complete，必须恒等映射。

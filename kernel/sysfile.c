@@ -175,6 +175,7 @@ isdirempty(struct inode *dp)
   return 1;
 }
 
+// [Lab6 系统调用] 删除目录项并递减 nlink（禁止删除 "."、".." 及非空子目录）
 uint64
 sys_unlink(void)
 {
@@ -282,6 +283,7 @@ fail:
   return 0;
 }
 
+// [Lab6 系统调用] 打开或创建文件，所有失败路径均配对释放锁与 end_op()
 uint64
 sys_open(void)
 {
@@ -462,6 +464,7 @@ loadseg(pagetable_t pagetable, uint64 va, struct inode *ip, uint offset, uint sz
   return 0;
 }
 
+// [Lab6 磁盘 ELF 加载器] 从 fs.img 读取 ELF 头与程序段头，按段权限装配新页表与 argv 用户栈
 int
 kexec(char *path, char **argv)
 {
@@ -584,6 +587,7 @@ kexec(char *path, char **argv)
   return argc;
 
 bad:
+  // [Lab6 错误回滚清单] 释放已创建的新页表、解锁释放 inode 并关闭事务，防止内存/引用/事务泄漏
   if (pagetable)
     proc_freepagetable(pagetable, sz);
   if (ip) {

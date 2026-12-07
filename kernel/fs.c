@@ -206,6 +206,8 @@ iunlock(struct inode *ip)
   releasesleep(&ip->lock);
 }
 
+// [Lab6 延迟回收] 释放 inode 引用；仅当最后一个内存引用退出且硬链接归零
+// (ref == 1 && valid && nlink == 0) 时，才调用 itrunc 回收全部数据块并清零磁盘 dinode
 void
 iput(struct inode *ip)
 {
@@ -239,6 +241,7 @@ iunlockput(struct inode *ip)
   iput(ip);
 }
 
+// [Lab6 块地址映射] 逻辑块 0..11 走直接块，12..267 走一级间接块（单文件最大 268 KB）
 static uint
 bmap(struct inode *ip, uint bn)
 {
@@ -280,6 +283,7 @@ bmap(struct inode *ip, uint bn)
   panic("bmap: out of range");
 }
 
+// [Lab6 文件截断] 释放全部直接块、一级间接块内数据块及间接块自身
 void
 itrunc(struct inode *ip)
 {
@@ -470,6 +474,7 @@ skipelem(char *path, char *name)
   return path;
 }
 
+// [Lab6 逐级路径解析] 从 '/' 或当前进程 cwd 起步，按 skipelem 逐层查找目录项
 static struct inode *
 namex(char *path, int nameiparent, char *name)
 {

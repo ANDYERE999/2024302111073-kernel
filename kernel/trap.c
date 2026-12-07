@@ -230,6 +230,7 @@ devintr()
     if (irq == UART0_IRQ) {
       uartintr();
     } else if (irq == VIRTIO0_IRQ) {
+      // [Lab6 硬件接线] 分发 VirtIO 磁盘外部中断，唤醒等待 DMA 完成的进程
       virtio_disk_intr();
     } else if (irq) {
       printf("unexpected interrupt irq=%d\n", irq);
